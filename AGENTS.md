@@ -91,6 +91,7 @@ status page  ←── SSE stream ←── QueueEvents + SQLite poll
 - **2026-08-11 — The mock CRM is used directly by the worker, not via HTTP.** Calling `MockCrmClient.upsertUser()` in-process avoids a needless network hop and keeps the test deterministic. The `/api/crm/users` endpoint exists so a third party (or another process) could exercise the same mock over HTTP.
 - **2026-08-11 — The bootstrap commit must contain ONLY v1 code, not the workflow contract.** When the very first commit is made on a fresh repo, the `AGENTS.md` (and any contract docs) tend to get swept into the bootstrap. Resist that. The bootstrap is the code; the contract lives on a feature branch so its own commit has a real diff and is reviewable as a single change. See `.trae/specs/initialize-csv-import-portal/tasks.md` Task 1.
 - **2026-08-11 — Commit subjects are sentences, not labels.** The change-id + task number prefix (e.g. `dashboard-and-workflow: task 3 — …`) carries the structure. Do NOT add `feat:` / `fix:` / `chore:` to subjects — that information is already in the spec directory and the PR title. The `git log` history is read by auditors, not parsed by bots.
+- **2026-08-11 — Drift is silent; the doc-sync check is the only safety net.** When you rename a function in code, no one reminds you to rename it in the docs. The same is true for new env vars, new routes, new scripts, new files. Without a structural check, drift accumulates across specs and the docs become fiction. The `codebase-doc-sync` skill is a script that finds these gaps; treat its non-OK output as a merge-blocker, not a nicety. See `skills/codebase-doc-sync/SKILL.md`.
 
 ---
 
@@ -149,5 +150,17 @@ If a task surfaces a gotcha, a workaround, or a "future self will trip on this" 
 | `AGENTS.md` | every task that learned something | append a dated entry |
 
 **Hard rule:** if `tasks.md` doesn't have a checked box for the work you're about to commit, your commit doesn't belong on that branch.
+
+### 6.6 Mandatory post-spec doc-sync check
+
+After every spec implementation, **before opening a PR**, the agent MUST run the `codebase-doc-sync` skill and the report MUST be 100% `OK`. Any `DRIFT` or `MISSING` row blocks the merge until it's fixed in the same branch.
+
+The skill is a thin wrapper around `scripts/check-doc-sync.ts`. The script extracts structural references from the docs (file paths, env-var names, npm script names, HTTP routes, TS identifiers) and verifies each one against the codebase. It exits 0 on all-OK, 1 on any non-OK.
+
+```
+npx tsx scripts/check-doc-sync.ts
+```
+
+The skill is the **only** mechanism that enforces the doc/code contract. Without it, drift accumulates silently and the next spec reads the wrong truth. See `skills/codebase-doc-sync/SKILL.md` for the full description.
 
 ---
