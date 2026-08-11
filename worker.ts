@@ -95,7 +95,8 @@ async function processJob(payload: ImportJobPayload): Promise<void> {
   // --- Pass 3: process each row against the CRM. --------------------------------
   const updateRow = db.prepare(
     `UPDATE import_rows
-       SET status = ?, error = ?, crm_id = ?, updated_at = ?
+       SET status = ?, error = ?, crm_id = ?, updated_at = ?,
+           email = ?, first_name = ?, last_name = ?, external_id = ?
      WHERE job_id = ? AND row_number = ?`,
   );
   const updateCounts = db.prepare(
@@ -138,7 +139,11 @@ async function processJob(payload: ImportJobPayload): Promise<void> {
     }
 
     const insertedId = idMap.get(row.rowNumber);
-    updateRow.run(rowStatus, rowError, crmId, isoNow(), jobId, row.rowNumber);
+    updateRow.run(
+      rowStatus, rowError, crmId, isoNow(),
+      row.email, row.first_name, row.last_name, row.external_id,
+      jobId, row.rowNumber,
+    );
 
     processed += 1;
     if (rowStatus === 'synced') succeeded += 1; else failed += 1;
