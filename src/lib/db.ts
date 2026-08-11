@@ -23,10 +23,25 @@ function open(): Database.Database {
 function applyMigrations(conn: Database.Database): void {
   const migrationsDir = path.join(process.cwd(), 'migrations');
   if (!fs.existsSync(migrationsDir)) return;
-  const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
+
+  // The schema version is tracked via SQLite's built-in `PRAGMA user_version`
+  // (an integer in the db header). Each migration filename starts with a
+  // zero-padded number (e.g. `0001_init.sql`) which becomes its version.
+  // A migration runs only if its version is greater than the current value.
+  const currentVersion = (conn.pragma('user_version', { simple: true }) as number) ?? 0;
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
+
   for (const file of files) {
+    const m = /^(\d+)_/.exec(file);
+    if (!m) continue;
+    const version = Number(m[1]);
+    if (version <= currentVersion) continue;
     const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
     conn.exec(sql);
+    conn.pragma(`user_version = ${version}`);
   }
 }
 
@@ -62,6 +77,10 @@ export interface ImportRowRow {
   status: RowStatus;
   error: string | null;
   crm_id: string | null;
+  email: string;
+  first_name: string;
+  last_name: string;
+  external_id: string;
   updated_at: string;
 }
 
