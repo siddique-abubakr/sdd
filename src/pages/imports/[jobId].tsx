@@ -1,7 +1,8 @@
 import type { GetServerSideProps } from 'next';
 import Head from 'next/head';
 import { useRouter } from 'next/router';
-import { AlertTriangle, CheckCircle2, Clock, Loader2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Clock, Loader2, Upload } from 'lucide-react';
 import { Layout } from '@/components/Layout';
 import { StatCard } from '@/components/StatCard';
 import { ProgressBar } from '@/components/ProgressBar';
@@ -29,7 +30,19 @@ export default function ImportStatusPage({ job, failedSamples, initial }: PagePr
   const tone = STATUS_TONE[status];
   const StatusIcon = tone.Icon;
 
+  // "uploading" flash: shows briefly on first paint so users who just
+  // redirected from / know the page isn't stuck. Auto-clears after 2s.
+  const [showUploadingFlash, setShowUploadingFlash] = useState(true);
+  useEffect(() => {
+    const t = setTimeout(() => setShowUploadingFlash(false), 2000);
+    return () => clearTimeout(t);
+  }, []);
+
   const isTerminal = status === 'succeeded' || status === 'failed';
+  const barMode: 'determinate' | 'indeterminate' =
+    status === 'queued' || (status === 'processing' && state.total_rows === 0)
+      ? 'indeterminate'
+      : 'determinate';
 
   return (
     <Layout>
@@ -57,6 +70,15 @@ export default function ImportStatusPage({ job, failedSamples, initial }: PagePr
             {tone.label}
           </span>
         </div>
+        {showUploadingFlash ? (
+          <div
+            className="mt-2 inline-flex items-center gap-2 rounded border border-zinc-700 bg-zinc-900/60 px-3 py-1 text-[11px] uppercase tracking-[0.2em] text-zinc-300 animate-fade-in"
+            role="status"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            upload received · waiting for the worker to pick it up
+          </div>
+        ) : null}
       </section>
 
       <section className="mt-8 grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -83,6 +105,7 @@ export default function ImportStatusPage({ job, failedSamples, initial }: PagePr
           value={state.processed_rows}
           total={state.total_rows}
           status={status}
+          mode={barMode}
         />
       </section>
 
