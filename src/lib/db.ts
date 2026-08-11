@@ -102,6 +102,62 @@ export function getImportJob(jobId: string): ImportJobRow | undefined {
     .get(jobId);
 }
 
+/**
+ * Jobs that are queued or processing. Newest first. Used by the dashboard
+ * left rail and the (polling) bell popup.
+ */
+export function getActiveJobs(): ImportJobRow[] {
+  return db
+    .prepare<[], ImportJobRow>(
+      `SELECT * FROM import_jobs
+        WHERE status IN ('queued', 'processing')
+        ORDER BY created_at DESC`,
+    )
+    .all();
+}
+
+/**
+ * All jobs, newest first, capped at `limit` (default 50). Used by the
+ * imported-data list page and the bell popup.
+ */
+export function listJobs(limit = 50): ImportJobRow[] {
+  return db
+    .prepare<[number], ImportJobRow>(
+      `SELECT * FROM import_jobs ORDER BY created_at DESC LIMIT ?`,
+    )
+    .all(limit);
+}
+
+/**
+ * One page of rows for a given job, plus the total row count (so the caller
+ * can render pagination). Ordered by row_number ASC for stable pagination.
+ */
+export function getJobRows(
+  jobId: string,
+  page: number,
+  pageSize: number,
+): { rows: ImportRowRow[]; total: number } {
+  const safePage = Math.max(1, Math.floor(page));
+  const safeSize = Math.max(1, Math.floor(pageSize));
+  const offset = (safePage - 1) * safeSize;
+  const total = (
+    db
+      .prepare<[string], { c: number }>(
+        'SELECT COUNT(*) AS c FROM import_rows WHERE job_id = ?',
+      )
+      .get(jobId) ?? { c: 0 }
+  ).c;
+  const rows = db
+    .prepare<[string, number, number], ImportRowRow>(
+      `SELECT * FROM import_rows
+        WHERE job_id = ?
+        ORDER BY row_number ASC
+        LIMIT ? OFFSET ?`,
+    )
+    .all(jobId, safeSize, offset);
+  return { rows, total };
+}
+
 export function getFailedRows(jobId: string, limit = 50): ImportRowRow[] {
   return db
     .prepare<[string, string, number], ImportRowRow>(
