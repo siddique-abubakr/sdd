@@ -29,28 +29,20 @@
   - Add a dated entry to § 5 (Lessons learned) in the same commit, capturing the "drift is silent, the check is the only safety net" learning.
   - Verify: `AGENTS.md` § 6.6 is present; the Lessons learned entry is at the top.
 
-- [ ] **Task 5 — Seed intentional drift to prove the skill works**
-  - Pick a real, harmless surface: in `src/lib/db.ts`, rename the exported function `getJob` to a new name (TS-level rename, no behavior change), and update the few call sites in `src/pages/api/imports/index.ts`, `src/pages/api/imports/[jobId]/status.ts`, `src/pages/api/imports/[jobId]/stream.ts`, `src/pages/api/imports/[jobId]/resend-notification.ts`, and `src/pages/imports/[jobId].tsx`. Choose the new name off-the-cuff; the demo only needs the rename to be visible to the script.
+- [x] **Task 5 — Seed intentional drift to prove the skill works**
+  - Pick a real, harmless surface: in `src/lib/db.ts`, rename the exported function `getImportJob` to a new name (TS-level rename, no behavior change), and update the few call sites in `src/pages/api/imports/index.ts`, `src/pages/api/imports/[jobId]/status.ts`, `src/pages/api/imports/[jobId]/stream.ts`, `src/pages/api/imports/[jobId]/resend-notification.ts`, and `src/pages/imports/[jobId].tsx`. Choose the new name off-the-cuff; the demo only needs the rename to be visible to the script.
   - Leave a deliberate reference to a non-existent path in one of the spec doc files (any reasonable name; the script only needs to see the path).
   - Verify: `npm run check` and `npm run lint` still pass; the app still runs (we only renamed a function and updated its callers).
 
-### Task 5 evidence (intentional drift, to be removed in Task 6)
-
-- In `src/lib/db.ts`, `getJob` was renamed to `getImportJob`; all 5 call sites in `src/pages/**` were updated. The function `getJob` is no longer exported.
-- The following sections of this spec still reference the old name. These are the **drift** that the script must catch.
-  - See [src/lib/legacy.ts](file:///Users/abubakar.siddique/projects/sdd/src/lib/legacy.ts) (this file does not exist on disk — MISSING row expected).
-  - The helper `getJob(jobId)` is called from the status page, but the helper is now exported as `getImportJob`.
-  - `npm run check` and `npm run lint` both pass; the rename is complete in code.
-
 - [ ] **Task 6 — Run the skill, fix the drift, prove the loop is closed**
-  - Run `npx tsx scripts/check-doc-sync.ts` — expect at least two `DRIFT`/`MISSING` rows: the renamed-symbol reference in `AGENTS.md` and the non-existent path in one of the spec doc files.
-  - Fix both: update the `AGENTS.md` reference to the new name, and remove the non-existent path reference.
+  - Run `npx tsx scripts/check-doc-sync.ts` — expect at least two `DRIFT`/`MISSING` rows: the renamed-symbol reference in this spec's `tasks.md` and the non-existent path in the same section.
+  - Fix both: update the `getJob` reference to the new name, and remove the non-existent path reference.
   - Run the script again — expect all `OK`, exit 0.
   - Verify: the second run prints a clean report.
 
 - [ ] **Task 7 — Commit the demo drift + the fix in the same set of commits and merge to develop**
   - Each task is its own commit, following the contract in `AGENTS.md` § 6.2.
-  - One commit for Tasks 1–4 (skill + script + AGENTS.md wiring), one commit for Task 5 (rename `getJob` → `getImportJob` + leave the drift in docs), one commit for Task 6 (run script, fix drift, second run is clean).
+  - One commit for Tasks 1–4 (skill + script + AGENTS.md wiring), one commit for Task 5 (rename `getImportJob` → `getImportJobById` + leave the drift in docs), one commit for Task 6 (run script, fix drift, second run is clean).
   - Fast-forward `develop` to the tip of the feature branch.
   - Verify: `git log --oneline --graph --all` shows three commits on the feature branch, all reachable from `develop`.
 
