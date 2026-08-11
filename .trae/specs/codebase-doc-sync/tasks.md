@@ -34,6 +34,14 @@
   - Leave a deliberate reference to a non-existent path in one of the spec doc files (any reasonable name; the script only needs to see the path).
   - Verify: `npm run check` and `npm run lint` still pass; the app still runs (we only renamed a function and updated its callers).
 
+### Task 5 evidence (intentional drift, to be removed in Task 6)
+
+- In `src/lib/db.ts`, `getJob` was renamed to `getImportJob`; all 5 call sites in `src/pages/**` were updated. The function `getJob` is no longer exported.
+- The following sections of this spec still reference the old name. These are the **drift** that the script must catch.
+  - See [src/lib/legacy.ts](file:///Users/abubakar.siddique/projects/sdd/src/lib/legacy.ts) (this file does not exist on disk — MISSING row expected).
+  - The helper `getJob(jobId)` is called from the status page, but the helper is now exported as `getImportJob`.
+  - `npm run check` and `npm run lint` both pass; the rename is complete in code.
+
 - [ ] **Task 6 — Run the skill, fix the drift, prove the loop is closed**
   - Run `npx tsx scripts/check-doc-sync.ts` — expect at least two `DRIFT`/`MISSING` rows: the renamed-symbol reference in `AGENTS.md` and the non-existent path in one of the spec doc files.
   - Fix both: update the `AGENTS.md` reference to the new name, and remove the non-existent path reference.

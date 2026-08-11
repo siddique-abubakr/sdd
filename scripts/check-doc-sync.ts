@@ -155,6 +155,9 @@ function looksLikePath(candidate: string): boolean {
 
 const PATH_RE = /`([A-Za-z0-9_\-./]+\.[A-Za-z0-9]{1,5})`/g;
 
+// Also match markdown link targets, including `file://` URLs.
+const PATH_LINK_RE = /\[[^\]]+\]\((?:file:\/\/\/)?([A-Za-z0-9_\-./]+\.[A-Za-z0-9]{1,5})\)/g;
+
 function extractFilePaths(doc: string): string[] {
   const out = new Set<string>();
   const text = stripCodeFences(doc);
@@ -162,6 +165,29 @@ function extractFilePaths(doc: string): string[] {
   PATH_RE.lastIndex = 0;
   while ((m = PATH_RE.exec(text)) !== null) {
     const candidate = m[1]!;
+    if (candidate.startsWith('node:')) continue;
+    if (candidate.includes(' ')) continue;
+    if (/^\d+(\.\d+)?$/.test(candidate)) continue;
+    if (!looksLikePath(candidate)) continue;
+    out.add(candidate);
+  }
+  // Markdown link targets. For `file://` URLs, strip everything up to the
+  // repo-relative path. We do this by finding the longest trailing segment
+  // that still `looksLikePath` a repo path.
+  PATH_LINK_RE.lastIndex = 0;
+  while ((m = PATH_LINK_RE.exec(text)) !== null) {
+    const raw = m[1]!;
+    // Try the whole thing first (works for `path` and `dir/sub/path.ts`).
+    let candidate = raw;
+    // For absolute paths / `file://` URLs, try increasingly shorter suffixes
+    // until one looks like a repo path.
+    if (!looksLikePath(candidate) && (raw.includes('/') || raw.startsWith('Users/') || raw.startsWith('/'))) {
+      const parts = raw.split('/');
+      for (let i = 1; i < parts.length; i += 1) {
+        const suffix = parts.slice(i).join('/');
+        if (looksLikePath(suffix)) { candidate = suffix; break; }
+      }
+    }
     if (candidate.startsWith('node:')) continue;
     if (candidate.includes(' ')) continue;
     if (/^\d+(\.\d+)?$/.test(candidate)) continue;

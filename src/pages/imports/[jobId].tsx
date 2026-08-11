@@ -7,7 +7,7 @@ import { StatCard } from '@/components/StatCard';
 import { ProgressBar } from '@/components/ProgressBar';
 import { NotificationBanner } from '@/components/NotificationBanner';
 import { useJobStream, type JobStreamState } from '@/hooks/useJobStream';
-import { db, getJob, getFailedRows, getLatestNotification, type ImportJobRow, type ImportRowRow } from '@/lib/db';
+import { db, getImportJob, getFailedRows, getLatestNotification, type ImportJobRow, type ImportRowRow } from '@/lib/db';
 
 interface PageProps {
   job: ImportJobRow;
@@ -146,7 +146,7 @@ export default function ImportStatusPage({ job, failedSamples, initial }: PagePr
 
 export const getServerSideProps: GetServerSideProps<PageProps> = async (ctx) => {
   const jobId = String(ctx.params?.jobId ?? '');
-  const job = getJob(jobId);
+  const job = getImportJob(jobId);
   if (!job) return { notFound: true };
 
   // Touching db here triggers migration on first request.

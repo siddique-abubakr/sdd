@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getJob, getLatestNotification, type ImportJobRow } from '@/lib/db';
+import { getImportJob, getLatestNotification, type ImportJobRow } from '@/lib/db';
 import { getQueueEvents } from '@/lib/queue';
 
 function snapshot(job: ImportJobRow) {
@@ -29,7 +29,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(405).json({ error: 'Method Not Allowed' });
   }
   const jobId = String(req.query.jobId || '');
-  const initial = getJob(jobId);
+  const initial = getImportJob(jobId);
   if (!initial) return res.status(404).json({ error: 'Not found' });
 
   res.statusCode = 200;
@@ -55,7 +55,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   let lastJson = '';
   const pollHandle = setInterval(() => {
     if (closed) return;
-    const fresh = getJob(jobId);
+    const fresh = getImportJob(jobId);
     if (!fresh) { close(); return; }
     const snap = snapshot(fresh);
     const json = JSON.stringify(snap);
@@ -75,13 +75,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const events = getQueueEvents();
     const onCompleted = ({ jobId: completedId }: { jobId?: string }) => {
       if (closed || completedId !== jobId) return;
-      const fresh = getJob(jobId);
+      const fresh = getImportJob(jobId);
       if (fresh) writeSse(res, 'done', { job: snapshot(fresh) });
       setTimeout(close, 250);
     };
     const onFailed = ({ jobId: failedId, failedReason }: { jobId?: string; failedReason?: string }) => {
       if (closed || failedId !== jobId) return;
-      const fresh = getJob(jobId);
+      const fresh = getImportJob(jobId);
       if (fresh) writeSse(res, 'done', { job: { ...snapshot(fresh), error_message: failedReason ?? fresh.error_message } });
       setTimeout(close, 250);
     };

@@ -77,7 +77,7 @@ export interface NotificationOutboxRow {
 
 // --- Query helpers -----------------------------------------------------------
 
-export function getJob(jobId: string): ImportJobRow | undefined {
+export function getImportJob(jobId: string): ImportJobRow | undefined {
   return db
     .prepare<[string], ImportJobRow>('SELECT * FROM import_jobs WHERE id = ?')
     .get(jobId);

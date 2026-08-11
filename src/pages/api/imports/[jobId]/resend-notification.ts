@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getJob, getLatestNotification } from '@/lib/db';
+import { getImportJob, getLatestNotification } from '@/lib/db';
 import { sendCompletionEmail } from '@/lib/notifier';
 
 export default function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -8,7 +8,7 @@ export default function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(405).json({ error: 'Method Not Allowed' });
   }
   const jobId = String(req.query.jobId || '');
-  const job = getJob(jobId);
+  const job = getImportJob(jobId);
   if (!job) return res.status(404).json({ error: 'Not found' });
   if (job.status !== 'succeeded' && job.status !== 'failed') {
     return res.status(409).json({ error: 'Job has not finished yet' });
