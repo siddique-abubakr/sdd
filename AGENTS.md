@@ -89,5 +89,65 @@ status page  ←── SSE stream ←── QueueEvents + SQLite poll
 - **2026-08-11 — Concurrency: 1 on the BullMQ worker is intentional.** Multiple CSV jobs would each open a separate streaming read and fight for SQLite WAL locks. To scale, run multiple worker processes (each picks up one job) rather than bumping `concurrency`. Not wired in v1.
 - **2026-08-11 — Per-row DB updates inside a loop are slow.** The worker batches SQLite writes every 25 rows (`BATCH_SIZE`) and emits a progress log at the same cadence. The full-row insert phase (`ROW_INSERT_BATCH = 500`) runs in a single transaction per batch.
 - **2026-08-11 — The mock CRM is used directly by the worker, not via HTTP.** Calling `MockCrmClient.upsertUser()` in-process avoids a needless network hop and keeps the test deterministic. The `/api/crm/users` endpoint exists so a third party (or another process) could exercise the same mock over HTTP.
+- **2026-08-11 — The bootstrap commit must contain ONLY v1 code, not the workflow contract.** When the very first commit is made on a fresh repo, the `AGENTS.md` (and any contract docs) tend to get swept into the bootstrap. Resist that. The bootstrap is the code; the contract lives on a feature branch so its own commit has a real diff and is reviewable as a single change. See `.trae/specs/initialize-csv-import-portal/tasks.md` Task 1.
+- **2026-08-11 — Commit subjects are sentences, not labels.** The change-id + task number prefix (e.g. `dashboard-and-workflow: task 3 — …`) carries the structure. Do NOT add `feat:` / `fix:` / `chore:` to subjects — that information is already in the spec directory and the PR title. The `git log` history is read by auditors, not parsed by bots.
+
+---
+
+## 6. Development workflow contract
+
+> The single source of truth for how every agent (human or AI) writes code in this repo. Codified from user feedback after the v1 spec landed.
+
+### 6.1 Branches
+
+- **Default branch is `develop`.** The one-time bootstrap commit lives directly on `develop`; nothing else does.
+- **Every spec gets its own feature branch** cut from `develop`:
+  ```bash
+  git checkout develop
+  git checkout -b feat/<change-id> develop
+  ```
+  Use `fix/`, `chore/`, or `refactor/` when the nature of the work is not a feature. The branch name must match the spec directory under `.trae/specs/`.
+
+### 6.2 Commits
+
+- **One commit per `tasks.md` item.** Bundling two tasks into one commit is a review-blocker. Splitting one task into two is a review-blocker.
+- **Commit subject format** — mandatory, machine-greppable:
+  ```
+  <change-id>: task N — <short verb phrase, imperative mood, ≤72 chars>
+  ```
+  Example: `dashboard-and-workflow: task 3 — add 0002 migration with row data columns`.
+- **Commit body** — wrap at 100 cols, one short paragraph: what & why, optionally a follow-ups paragraph. Last line must be:
+  ```
+  Refs: <change-id> · Task N
+  ```
+- **Type prefixes are NOT used** in the subject — the change-id + task number carry the structure. The `git log` history is what auditors will read; subjects must read as a sentence, not a label.
+- Full examples live in [CONTRIBUTING.md](./CONTRIBUTING.md).
+
+### 6.3 Pull requests
+
+- **Target branch: `develop`.**
+- PR title: `feat: <spec name>` (or `fix:`, `chore:`, `refactor:`).
+- PR body must include: `Implements .trae/specs/<change-id>/`.
+- **Do not merge until every box in `checklist.md` is ticked.**
+- **Squash-merge** to keep `develop` history linear.
+
+### 6.4 When you find something non-obvious
+
+If a task surfaces a gotcha, a workaround, or a "future self will trip on this" moment:
+
+1. Append a dated entry to **§ 5 (Lessons learned)** in `AGENTS.md` in the same commit that surfaced the learning.
+2. Reference the file:line where the learning applies.
+3. The doc is the agent's collective memory — read it before starting any task in this repo.
+
+### 6.5 The four files every agent touches
+
+| File | When | What |
+|---|---|---|
+| `.trae/specs/<change-id>/spec.md` | spec stage | requirements + scenarios |
+| `.trae/specs/<change-id>/tasks.md` | spec stage | ordered work items, one per commit |
+| `.trae/specs/<change-id>/checklist.md` | verify stage | checkpoints to tick off |
+| `AGENTS.md` | every task that learned something | append a dated entry |
+
+**Hard rule:** if `tasks.md` doesn't have a checked box for the work you're about to commit, your commit doesn't belong on that branch.
 
 ---
