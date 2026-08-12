@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
+import { NotificationBell } from './NotificationPopup';
 
 export function Layout({ children }: { children: ReactNode }) {
   return (
@@ -14,9 +15,12 @@ export function Layout({ children }: { children: ReactNode }) {
             <span className="font-mono text-[10px] tracking-[0.2em] text-zinc-500">SDD</span>
             <span className="font-medium">/ admin</span>
           </Link>
-          <span className="hidden sm:inline text-[11px] uppercase tracking-[0.2em] text-zinc-500">
-            internal
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="hidden sm:inline text-[11px] uppercase tracking-[0.2em] text-zinc-500">
+              internal
+            </span>
+            <NotificationBell />
+          </div>
         </div>
       </header>
       <main className="flex-1">
