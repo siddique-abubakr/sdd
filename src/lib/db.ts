@@ -81,6 +81,7 @@ export interface ImportRowRow {
   first_name: string;
   last_name: string;
   external_id: string;
+  attempts: number;
   updated_at: string;
 }
 
