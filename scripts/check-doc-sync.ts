@@ -339,8 +339,15 @@ function escape(s: string): string {
 
 // --- Heuristics for "is this a real TS export?" -----------------------------
 
+// A name is "real" if any of:
+//   - it is a top-level export (function/const/class/interface/type)
+//   - it is a field of an exported interface: `interface Foo { name: T; ... }`
+//   - it is a property of an exported type: `type Foo = { name: T; ... }`
 const EXPORT_RE = (name: string) =>
   new RegExp(`export\\s+(?:default\\s+)?(?:async\\s+)?(?:function|const|class|interface|type)\\s+${escape(name)}\\b`);
+const INTERFACE_FIELD_RE = (name: string) =>
+  // `^` so we don't match inside method bodies; `(\s*:)` to catch field declarations
+  new RegExp(`(?:^|\\n)\\s*${escape(name)}\\s*\\?\\s*:\\s*\\w+`, 'm');
 
 // --- Resolvers --------------------------------------------------------------
 
@@ -385,6 +392,37 @@ function resolveRoute(route: string): 'OK' | 'DRIFT' {
 function resolveTsIdentifier(name: string): 'OK' | 'DRIFT' {
   const exportHits = grepSource(EXPORT_RE(name));
   if (exportHits.length > 0) return 'OK';
+  // Also accept the name if it's a field of any exported interface/type.
+  // Look for patterns like:
+  //   export interface CompletionSummary {
+  //     transientRetries?: number;
+  //     ...
+  //   }
+  // The regex matches `name<optional>?<colon><type>` at start of line.
+  // Then we check whether it's actually inside an exported interface by
+  // scanning for an `export interface X {` containing the field.
+  const fieldHits = grepSource(INTERFACE_FIELD_RE(name));
+  if (fieldHits.length > 0) {
+    // Crude but effective: if any line with that field appears within
+    // ~12 lines after an `export interface` or `export type` line,
+    // call it OK.
+    const sourceFiles = Array.from(sourceContents.keys());
+    for (const f of sourceFiles) {
+      const text = sourceContents.get(f)!;
+      const lines = text.split('\n');
+      for (let i = 0; i < lines.length; i += 1) {
+        if (/^export\s+(interface|type)\s+\w+/.test(lines[i]!)) {
+          // Within the next 14 lines, is the field present?
+          for (let j = i + 1; j < Math.min(i + 15, lines.length); j += 1) {
+            if (/^\}/.test(lines[j]!)) break;
+            if (new RegExp(`^\\s*${escape(name)}\\s*\\??\\s*:`).test(lines[j]!)) {
+              return 'OK';
+            }
+          }
+        }
+      }
+    }
+  }
   return 'DRIFT';
 }
 
