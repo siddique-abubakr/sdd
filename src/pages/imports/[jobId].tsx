@@ -1,8 +1,9 @@
 import type { GetServerSideProps } from 'next';
 import Head from 'next/head';
+import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Clock, Loader2, Upload } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, Loader2, Table, Upload } from 'lucide-react';
 import { Layout } from '@/components/Layout';
 import { StatCard } from '@/components/StatCard';
 import { ProgressBar } from '@/components/ProgressBar';
@@ -72,10 +73,21 @@ export default function ImportStatusPage({ job, failedSamples, initial }: PagePr
             <h1 className="mt-1 font-mono text-2xl text-zinc-50 num break-all">{job.id}</h1>
             <div className="mt-1 text-sm text-zinc-400 font-mono break-all">{job.filename}</div>
           </div>
-          <span className={`inline-flex items-center gap-2 rounded border ${tone.cls} px-3 py-1 text-[11px] uppercase tracking-[0.2em]`}>
-            <StatusIcon className={`h-3.5 w-3.5 ${status === 'processing' ? 'animate-spin' : ''}`} />
-            {tone.label}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`inline-flex items-center gap-2 rounded border ${tone.cls} px-3 py-1 text-[11px] uppercase tracking-[0.2em]`}>
+              <StatusIcon className={`h-3.5 w-3.5 ${status === 'processing' ? 'animate-spin' : ''}`} />
+              {tone.label}
+            </span>
+            {isTerminal ? (
+              <Link
+                href={`/imports/${job.id}/data`}
+                className="inline-flex items-center gap-1 rounded border border-zinc-700 px-3 py-1 text-[11px] uppercase tracking-[0.2em] text-zinc-200 hover:border-zinc-500"
+              >
+                <Table className="h-3.5 w-3.5" />
+                view data
+              </Link>
+            ) : null}
+          </div>
         </div>
         {showUploadingFlash ? (
           <div
