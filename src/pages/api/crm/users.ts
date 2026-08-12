@@ -1,13 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { z } from 'zod';
 import { getDefaultCrmClient, CRM_TRANSIENT_ERROR } from '@/lib/crm';
-
-const CrmUserSchema = z.object({
-  external_id: z.string().min(1).max(128),
-  email: z.string().email(),
-  first_name: z.string().min(1).max(128),
-  last_name: z.string().min(1).max(128),
-});
+import { CrmUserSchema } from '@/lib/crmUser';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {

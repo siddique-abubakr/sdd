@@ -16,7 +16,8 @@ import fs from 'node:fs';
 import { db, type ImportJobRow, type JobStatus } from './src/lib/db';
 import { QUEUE_NAME, type ImportJobPayload } from './src/lib/queue';
 import { streamCsvRows, type ParsedCsvRow } from './src/lib/parser';
-import { getDefaultCrmClient, CRM_TRANSIENT_ERROR } from './src/lib/crm';
+import { getDefaultCrmClient, CRM_TRANSIENT_ERROR, CRM_VALIDATION_ERROR } from './src/lib/crm';
+import { CrmUserSchema } from './src/lib/crmUser';
 import { sendCompletionEmail } from './src/lib/notifier';
 
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
@@ -95,7 +96,7 @@ async function processJob(payload: ImportJobPayload): Promise<void> {
   // --- Pass 3: process each row against the CRM. --------------------------------
   const updateRow = db.prepare(
     `UPDATE import_rows
-       SET status = ?, error = ?, crm_id = ?, updated_at = ?,
+       SET status = ?, error = ?, crm_id = ?, attempts = ?, updated_at = ?,
            email = ?, first_name = ?, last_name = ?, external_id = ?
      WHERE job_id = ? AND row_number = ?`,
   );
@@ -121,26 +122,46 @@ async function processJob(payload: ImportJobPayload): Promise<void> {
     let rowStatus: 'synced' | 'failed' = 'failed';
     let crmId: string | null = null;
     let rowError: string | null = null;
-    try {
-      const result = await crm.upsertUser({
-        external_id: row.external_id,
-        email: row.email,
-        first_name: row.first_name,
-        last_name: row.last_name,
-      });
-      rowStatus = 'synced';
-      crmId = result.id;
-    } catch (e) {
-      const err = e as Error & { code?: string };
+    let rowAttempts = 0;
+
+    // --- Pre-validate the row against CrmUserSchema before any CRM call.
+    // If the payload is malformed (bad email, missing first_name, etc.) we
+    // skip the CRM entirely and label the row CRM_VALIDATION_ERROR. Retrying
+    // a validation error would never succeed.
+    const validation = CrmUserSchema.safeParse({
+      external_id: row.external_id,
+      email: row.email,
+      first_name: row.first_name,
+      last_name: row.last_name,
+    });
+    if (!validation.success) {
+      const detail = validation.error.issues
+        .map((i) => `${i.path.join('.') || '<row>'}: ${i.message}`)
+        .join('; ');
       rowStatus = 'failed';
-      rowError = err.code === CRM_TRANSIENT_ERROR
-        ? 'CRM transient error'
-        : err.message || 'Unknown CRM error';
+      rowError = `${CRM_VALIDATION_ERROR}: ${detail}`;
+    } else {
+      try {
+        const result = await crm.upsertUser({
+          external_id: row.external_id,
+          email: row.email,
+          first_name: row.first_name,
+          last_name: row.last_name,
+        });
+        rowStatus = 'synced';
+        crmId = result.id;
+      } catch (e) {
+        const err = e as Error & { code?: string };
+        rowStatus = 'failed';
+        rowError = err.code === CRM_TRANSIENT_ERROR
+          ? 'CRM transient error'
+          : err.message || 'Unknown CRM error';
+      }
     }
 
     const insertedId = idMap.get(row.rowNumber);
     updateRow.run(
-      rowStatus, rowError, crmId, isoNow(),
+      rowStatus, rowError, crmId, rowAttempts, isoNow(),
       row.email, row.first_name, row.last_name, row.external_id,
       jobId, row.rowNumber,
     );
