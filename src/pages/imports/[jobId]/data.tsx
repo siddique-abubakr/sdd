@@ -77,6 +77,7 @@ export default function JobDataPage({ job, rows, page, pageSize, total, totalPag
               <th className="px-3 py-2 text-left">external_id</th>
               <th className="px-3 py-2 text-left">status</th>
               <th className="px-3 py-2 text-left">crm_id</th>
+              <th className="px-3 py-2 text-right">attempts</th>
               <th className="px-3 py-2 text-left">error</th>
             </tr>
           </thead>
@@ -109,6 +110,9 @@ export default function JobDataPage({ job, rows, page, pageSize, total, totalPag
                     </span>
                   </td>
                   <td className="px-3 py-2 text-zinc-400">{r.crm_id ?? '—'}</td>
+                  <td className="px-3 py-2 text-right num" title={r.attempts === 0 ? 'first try' : `${r.attempts} attempt(s)`}>
+                    {r.attempts === 0 ? '—' : r.attempts}
+                  </td>
                   <td className="px-3 py-2 text-accent-fail">{r.error ?? '—'}</td>
                 </tr>
               ))
