@@ -39,8 +39,15 @@ export default function ImportStatusPage({ job, failedSamples, initial }: PagePr
   }, []);
 
   const isTerminal = status === 'succeeded' || status === 'failed';
+  // Show indeterminate until the worker reports its first processed batch
+  // (>= 25 rows in pass 3, or terminal). This covers both:
+  //   - status=queued  → no rows at all
+  //   - status=processing, total_rows=0  → worker hasn't started pass 2 yet
+  //   - status=processing, processed_rows=0  → worker has counted but
+  //     hasn't written its first batch
   const barMode: 'determinate' | 'indeterminate' =
-    status === 'queued' || (status === 'processing' && state.total_rows === 0)
+    status === 'queued' ||
+    (status === 'processing' && (state.total_rows === 0 || state.processed_rows === 0))
       ? 'indeterminate'
       : 'determinate';
 

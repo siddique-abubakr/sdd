@@ -1,17 +1,46 @@
+import type { GetServerSideProps } from 'next';
 import { useRouter } from 'next/router';
-import { useState, type ChangeEvent, type DragEvent } from 'react';
-import { UploadCloud, FileSpreadsheet, ArrowRight, Check } from 'lucide-react';
+import { useEffect, useState, type ChangeEvent, type DragEvent } from 'react';
+import { UploadCloud, FileSpreadsheet, ArrowRight, Check, Inbox } from 'lucide-react';
 import { Layout } from '@/components/Layout';
+import { ActiveJobCard } from '@/components/ActiveJobCard';
+import { getActiveJobs, type ImportJobRow } from '@/lib/db';
 
 const EXPECTED_COLUMNS = ['email', 'first_name', 'last_name', 'external_id'];
 
-export default function Home() {
+interface Props {
+  initialActiveJobs: ImportJobRow[];
+}
+
+export default function Home({ initialActiveJobs }: Props) {
   const router = useRouter();
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [activeJobs, setActiveJobs] = useState<ImportJobRow[]>(initialActiveJobs);
+
+  // Subscribe to the SSE so the rail updates without a page refresh.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const es = new EventSource('/api/imports/active-stream');
+    function onMessage(ev: MessageEvent<string>) {
+      try {
+        const data = JSON.parse(ev.data) as { jobs: ImportJobRow[] };
+        setActiveJobs(data.jobs);
+      } catch {
+        // ignore malformed events
+      }
+    }
+    es.onmessage = onMessage;
+    es.onerror = () => {
+      // EventSource auto-reconnects.
+    };
+    return () => {
+      es.close();
+    };
+  }, []);
 
   function pickFile(f: File | null) {
     setError(null);
@@ -44,7 +73,6 @@ export default function Home() {
     setProgress(0);
 
     try {
-      // XHR gives us real upload progress; fetch() doesn't.
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/api/imports');
       xhr.upload.onprogress = (evt) => {
@@ -101,7 +129,33 @@ export default function Home() {
       </section>
 
       <section className="mt-10 grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="md:col-span-2 space-y-4">
+        {/* Left rail: active jobs. Collapses to a skeleton while uploading. */}
+        <aside className="space-y-3 md:order-1 order-2">
+          <div className="text-[10px] uppercase tracking-[0.2em] text-zinc-500 flex items-center gap-2">
+            <Inbox className="h-3.5 w-3.5" />
+            active jobs
+            <span className="text-zinc-600 num">({activeJobs.length})</span>
+          </div>
+          {uploading ? (
+            <div className="rounded-md border border-zinc-800 bg-zinc-900/40 p-3 animate-pulse">
+              <div className="h-3 w-2/3 bg-zinc-800 rounded" />
+              <div className="mt-2 h-2 w-1/2 bg-zinc-800 rounded" />
+              <div className="mt-3 h-2 w-full bg-zinc-800 rounded" />
+            </div>
+          ) : activeJobs.length === 0 ? (
+            <div className="rounded-md border border-dashed border-zinc-800 bg-zinc-900/20 p-3 text-[11px] uppercase tracking-[0.2em] text-zinc-500">
+              no jobs running
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {activeJobs.map((job) => (
+                <ActiveJobCard key={job.id} job={job} />
+              ))}
+            </div>
+          )}
+        </aside>
+
+        <div className="md:col-span-2 md:order-2 order-1 space-y-4">
           <label
             htmlFor="csv-input"
             onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
@@ -166,7 +220,7 @@ export default function Home() {
           </div>
         </div>
 
-        <aside className="rounded-md border border-zinc-800 bg-zinc-900/30 p-4 space-y-3">
+        <aside className="rounded-md border border-zinc-800 bg-zinc-900/30 p-4 space-y-3 md:order-3 order-3">
           <div className="text-[10px] uppercase tracking-[0.2em] text-zinc-500">expected columns</div>
           <ul className="space-y-1.5 text-sm">
             {EXPECTED_COLUMNS.map((c) => (
@@ -185,3 +239,9 @@ export default function Home() {
     </Layout>
   );
 }
+
+export const getServerSideProps: GetServerSideProps<Props> = async () => {
+  // Server-render the initial active-jobs list so the rail is populated
+  // even if JavaScript is disabled or the SSE stream is slow to connect.
+  return { props: { initialActiveJobs: getActiveJobs() } };
+};
