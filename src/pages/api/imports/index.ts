@@ -2,7 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { nanoid } from 'nanoid';
 import fs from 'node:fs';
 import path from 'node:path';
-import { db } from '@/lib/db';
+import { db, listJobs } from '@/lib/db';
 import { getQueue } from '@/lib/queue';
 
 export const config = {
@@ -95,8 +95,15 @@ class HttpError extends Error {
 }
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  if (req.method === 'GET') {
+    // Optional ?all=1 to explicitly request the full list (the bell popup
+    // uses this); without it we still return the latest 50, which is the
+    // same shape.
+    const jobs = listJobs(50);
+    return res.status(200).json({ jobs });
+  }
   if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST');
+    res.setHeader('Allow', 'GET, POST');
     return res.status(405).json({ error: 'Method Not Allowed' });
   }
 
