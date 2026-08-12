@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import { db, type ImportJobRow, type JobStatus } from './src/lib/db';
 import { QUEUE_NAME, type ImportJobPayload } from './src/lib/queue';
 import { streamCsvRows, type ParsedCsvRow } from './src/lib/parser';
-import { getDefaultCrmClient, CRM_TRANSIENT_ERROR, CRM_VALIDATION_ERROR } from './src/lib/crm';
+import { getDefaultCrmClient, CrmTransientError, CRM_TRANSIENT_ERROR, CRM_VALIDATION_ERROR, withRetries } from './src/lib/crm';
 import { CrmUserSchema } from './src/lib/crmUser';
 import { sendCompletionEmail } from './src/lib/notifier';
 
@@ -28,6 +28,22 @@ const ROW_INSERT_BATCH = 500;   // initial seeding of import_rows per transactio
 
 function isoNow(): string {
   return new Date().toISOString().slice(0, 19).replace('T', ' ');
+}
+
+// --- Retry policy tunables (read once per process; restart the worker to
+// pick up changes).
+function readEnvInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1) return fallback;
+  return n;
+}
+function readRetryMaxAttempts(): number {
+  return readEnvInt('CRM_RETRY_MAX_ATTEMPTS', 3);
+}
+function readRetryBaseMs(): number {
+  return readEnvInt('CRM_RETRY_BASE_MS', 250);
 }
 
 function setJobStatus(jobId: string, patch: Partial<{
@@ -142,20 +158,37 @@ async function processJob(payload: ImportJobPayload): Promise<void> {
       rowError = `${CRM_VALIDATION_ERROR}: ${detail}`;
     } else {
       try {
-        const result = await crm.upsertUser({
-          external_id: row.external_id,
-          email: row.email,
-          first_name: row.first_name,
-          last_name: row.last_name,
-        });
+        // Retry the upsert with exponential backoff for transient errors.
+        // withRetries throws CrmTransientError(attempt) on exhaustion so we
+        // can record the final attempt count for the data table.
+        const result = await withRetries(
+          () => crm.upsertUser({
+            external_id: row.external_id,
+            email: row.email,
+            first_name: row.first_name,
+            last_name: row.last_name,
+          }),
+          {
+            maxAttempts: readRetryMaxAttempts(),
+            baseBackoffMs: readRetryBaseMs(),
+          },
+        );
         rowStatus = 'synced';
         crmId = result.id;
       } catch (e) {
-        const err = e as Error & { code?: string };
-        rowStatus = 'failed';
-        rowError = err.code === CRM_TRANSIENT_ERROR
-          ? 'CRM transient error'
-          : err.message || 'Unknown CRM error';
+        if (e instanceof CrmTransientError) {
+          rowStatus = 'failed';
+          rowAttempts = e.attempt;
+          rowError = `${CRM_TRANSIENT_ERROR} after ${e.attempt} attempt(s)`;
+        } else if ((e as Error & { code?: string })?.code === CRM_VALIDATION_ERROR) {
+          // Defensive: should not normally reach here because Task 3
+          // pre-validates before this block, but keep a clear label anyway.
+          rowStatus = 'failed';
+          rowError = e instanceof Error ? e.message : String(e);
+        } else {
+          rowStatus = 'failed';
+          rowError = e instanceof Error ? (e.message || 'Unknown CRM error') : 'Unknown CRM error';
+        }
       }
     }
 
