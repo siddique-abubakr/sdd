@@ -125,6 +125,7 @@ async function processJob(payload: ImportJobPayload): Promise<void> {
   let processed = 0;
   let succeeded = 0;
   let failed = 0;
+  let transientRetries = 0;   // sum of (attempts - 1) across rows that ended synced
   const started = Date.now();
   const idMap = new Map<number, number>();   // row_number -> inserted id
   const rowIds = db
@@ -200,7 +201,13 @@ async function processJob(payload: ImportJobPayload): Promise<void> {
     );
 
     processed += 1;
-    if (rowStatus === 'synced') succeeded += 1; else failed += 1;
+    if (rowStatus === 'synced') {
+      succeeded += 1;
+      // Subtract 1 because the first attempt isn't a retry — it succeeded.
+      transientRetries += Math.max(0, rowAttempts - 1);
+    } else {
+      failed += 1;
+    }
 
     if (processed % BATCH_SIZE === 0 || processed === total) {
       updateCounts.run(processed, succeeded, failed, jobId);
@@ -223,7 +230,7 @@ async function processJob(payload: ImportJobPayload): Promise<void> {
   // Re-read job so notifier sees the final counts.
   const finalJob = db.prepare<[string], ImportJobRow>('SELECT * FROM import_jobs WHERE id = ?').get(jobId)!;
   const durationMs = Date.now() - started;
-  sendCompletionEmail(finalJob, { total, succeeded, failed, durationMs });
+  sendCompletionEmail(finalJob, { total, succeeded, failed, durationMs, transientRetries });
 }
 
 const worker = new Worker<ImportJobPayload>(

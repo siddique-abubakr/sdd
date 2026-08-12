@@ -5,6 +5,15 @@ export interface CompletionSummary {
   succeeded: number;
   failed: number;
   durationMs: number | null;
+  /**
+   * Sum of (attempts - 1) across rows that ended `synced`. Counts only the
+   * retries the worker absorbed and recovered from — failed rows with high
+   * `attempts` are not retried-recovered and so don't contribute.
+   *
+   * Optional because the resend endpoint doesn't recompute it; it leaves the
+   * field blank ("not recorded") for re-sends of pre-retry-spec jobs.
+   */
+  transientRetries?: number;
 }
 
 function buildSubject(job: ImportJobRow, summary: CompletionSummary): string {
@@ -20,6 +29,9 @@ function buildBody(job: ImportJobRow, summary: CompletionSummary): string {
     `Total rows:    ${summary.total}`,
     `Succeeded:     ${summary.succeeded}`,
     `Failed:        ${summary.failed}`,
+    summary.transientRetries !== undefined
+      ? `Transient retries absorbed: ${summary.transientRetries}`
+      : `Transient retries absorbed: n/a (resend)`,
     `Duration:      ${summary.durationMs == null ? 'n/a' : `${summary.durationMs} ms`}`,
     job.error_message ? `Error:         ${job.error_message}` : '',
   ]
