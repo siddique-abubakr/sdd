@@ -7,7 +7,7 @@ The current `/` (dashboard) and `/imports/<jobId>` (status) pages leave the oper
 ## What Changes
 
 - **Schema**: new `migrations/0002_import_row_data.sql` adds `email`, `first_name`, `last_name`, `external_id` columns to `import_rows` (default `''`) and an index on `(job_id, row_number ASC)`.
-- **Worker**: in the per-row loop, persist the row payload in the same `UPDATE` that flips the row's status, so the data table can render real row contents.
+- **Worker**: in the per-row loop, persist the row payload in the same UPDATE statement that flips the row's status, so the data table can render real row contents.
 - **DB layer**: new helpers `getActiveJobs`, `listJobs(limit)`, and `getJobRows(jobId, page, pageSize)` in `src/lib/db.ts`.
 - **New API routes**:
   - `GET /api/imports/active` — list queued + processing jobs.
@@ -16,7 +16,7 @@ The current `/` (dashboard) and `/imports/<jobId>` (status) pages leave the oper
   - `GET /api/imports/:jobId/rows?page=&pageSize=` — paginated rows for the data table.
 - **Status page UX**: `ProgressBar` gains a `mode: 'determinate' | 'indeterminate'` prop. While `status === 'queued' || (status === 'processing' && total_rows === 0)`, render indeterminate. The `0.0%` label is suppressed in indeterminate mode. An "uploading" pill flashes briefly on first paint, and a "queue" pill while `status === 'queued'`.
 - **Dashboard with left rail** (`src/pages/index.tsx`): three-column grid `[rail | drop zone | expected-columns]`. Rail shows active jobs with a mini progress bar (reusing `ProgressBar`); collapses to a skeleton while `uploading`. Server-rendered initial state; SSE via `/api/imports/active-stream` on hydration.
-- **Navbar bell + popup** (`src/components/Layout.tsx`, `src/components/NotificationPopup.tsx`): bell icon with unread badge backed by `localStorage.lastSeenAt`. Popup lists every job with status icon, filename, time-ago, click-through; polls `/api/imports?all=1` every 3s while open.
+- **Navbar bell + popup** (`src/components/Layout.tsx`, `src/components/NotificationPopup.tsx`): bell icon with unread badge backed by `localStorage.lastSeenAt`. Popup lists every job with status icon, filename, time-ago, click-through; polls /api/imports?all=1 every 3s while open (the same endpoint backs /api/imports; the bell opts into the full list via the all=1 query param).
 - **Imported data list** (`src/pages/imports/index.tsx`): full-page list of every job (newest first), each row links to `/imports/<jobId>/data`.
 - **Paginated data table** (`src/pages/imports/[jobId]/data.tsx`): server-rendered first page, URL-paginated (`?page=N&pageSize=M`), columns `row_number, email, first_name, last_name, external_id, status, crm_id, error`. Page size selector for 25/50/100/200.
 - **`AGENTS.md` lessons learned**: append dated entries for the row-data storage, the rail-vs-status-page split, and the page-size cap.
@@ -29,7 +29,7 @@ No auth, no realtime beyond the existing SSE pattern. Notification popup polls (
 - Affected code:
   - `migrations/0002_import_row_data.sql` (new)
   - `src/lib/db.ts` (new helpers, typed `ImportRowRow` gains four new fields)
-  - `worker.ts` (one-line widening of the per-row `UPDATE`)
+  - `worker.ts` (one-line widening of the per-row UPDATE)
   - `src/components/ProgressBar.tsx` (adds `mode` prop)
   - `src/pages/imports/[jobId].tsx` (indeterminate + pills)
   - `src/pages/index.tsx` (overhaul: 3-col grid with rail)
@@ -45,7 +45,7 @@ No auth, no realtime beyond the existing SSE pattern. Notification popup polls (
 
 ### Requirement: Row payload is stored at write time
 
-The `import_rows` table MUST have columns for `email`, `first_name`, `last_name`, `external_id`. The worker MUST write those values in the same `UPDATE` that flips the row's status to `synced` or `failed`.
+The `import_rows` table MUST have columns for `email`, `first_name`, `last_name`, `external_id`. The worker MUST write those values in the same UPDATE statement that flips the row's status to `synced` or `failed`.
 
 #### Scenario: Fresh import populates row data
 - **WHEN** a CSV with header `email,first_name,last_name,external_id` is uploaded and processed
@@ -81,7 +81,7 @@ The dashboard at `/` MUST render a left rail listing every job that is queued or
 
 ### Requirement: Bell popup shows every job
 
-The navbar bell MUST open a popup listing every job (any status). Each row MUST show a status icon, filename, time-ago, and an "open" link to `/imports/<jobId>/data`. An unread-badge count MUST reflect jobs whose `finished_at` is after the user's `localStorage.lastSeenAt`. The popup MUST poll `/api/imports?all=1` every 3s while open.
+The navbar bell MUST open a popup listing every job (any status). Each row MUST show a status icon, filename, time-ago, and an "open" link to `/imports/<jobId>/data`. An unread-badge count MUST reflect jobs whose `finished_at` is after the user's `localStorage.lastSeenAt`. The popup MUST poll /api/imports?all=1 every 3s while open.
 
 #### Scenario: First-time visit
 - **WHEN** the user opens the bell for the first time and there are 3 finished jobs in the DB

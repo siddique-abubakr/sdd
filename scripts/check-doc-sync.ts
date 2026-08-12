@@ -258,6 +258,8 @@ const IDENT_STOP = new Set([
   // JS / Node / DOM globals
   'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval',
   'console', 'process', 'globalThis', 'window', 'document',
+  'localStorage', 'sessionStorage', 'history', 'location',
+  'pageSize', 'pageNumber', 'searchParams',
   'Promise', 'Array', 'Map', 'Set', 'Error', 'Date', 'JSON', 'Math',
   'Object', 'Function', 'RegExp', 'Buffer', 'EventSource', 'MessageEvent',
   'NextApiRequest', 'NextApiResponse', 'ConnectionOptions', 'QueueEvents',

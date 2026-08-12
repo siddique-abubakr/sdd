@@ -8,7 +8,7 @@ Each task lands as a single commit on `feat/dashboard-and-workflow`, cut from `d
   - Verify: `data/sdd.sqlite` schema shows the columns; `npm run check` passes; running the script reports the columns.
 
 - [ ] **Task 2 — Persist row data in the worker**
-  - Widen the per-row `UPDATE` in `worker.ts` to also set the four new columns, in the same statement that flips `status` to `synced`/`failed`.
+  - Widen the per-row UPDATE in `worker.ts` to also set the four new columns, in the same statement that flips `status` to `synced`/`failed`.
   - Add a small unit-style smoke check: start the worker against a 3-row CSV, then read SQLite directly and confirm the four columns are populated.
   - Verify: `npm run check` and `npm run lint` pass.
 
@@ -37,7 +37,7 @@ Each task lands as a single commit on `feat/dashboard-and-workflow`, cut from `d
 
 - [ ] **Task 7 — Add the navbar bell + notification popup**
   - Add a `Bell` icon slot in `src/components/Layout.tsx`; render on every page.
-  - Add `src/components/NotificationPopup.tsx`: panel anchored under the bell, opens on click, closes on outside-click or Esc. Lists every job with status icon, filename, time-ago, "open" link. Polls `/api/imports?all=1` every 3s while open.
+  - Add `src/components/NotificationPopup.tsx`: panel anchored under the bell, opens on click, closes on outside-click or Esc. Lists every job with status icon, filename, time-ago, "open" link. Polls /api/imports?all=1 every 3s while open.
   - Track `lastSeenAt` in `localStorage`; show unread-badge count for jobs whose `finished_at > lastSeenAt`.
   - Verify: opening the bell sets `lastSeenAt`; new finished jobs increment the badge; clicking a row navigates to `/imports/<jobId>/data`.
 
