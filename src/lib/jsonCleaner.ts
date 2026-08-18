@@ -64,6 +64,15 @@ export function cleanJson(input: string): CleanResult {
 
   if (typeof input !== 'string') return result;
 
+  // Pre-pass: if the input is stringified JSON (starts with `"` after
+  // stripping whitespace), decode the JSON-escape sequences and recurse.
+  // The recursion is transparent: the caller sees the same `CleanResult`
+  // shape regardless of how many layers of stringification were unwrapped.
+  const unescapeOutcome = tryUnescapeStringified(input, result);
+  if (unescapeOutcome !== null) {
+    return unescapeOutcome;
+  }
+
   // Step 1: tokenize.
   const tokens = tokenize(input, result);
 
@@ -78,6 +87,166 @@ export function cleanJson(input: string): CleanResult {
     result.cleaned = JSON.stringify(tree);
     result.ok = true;
   }
+  return result;
+}
+
+// --- Unescape pre-pass ------------------------------------------------------
+
+/**
+ * Detect whether the input is one of two "stringified" formats:
+ *
+ *   1. Real JSON string: starts with `"` after stripping whitespace.
+ *      E.g. `"{\"a\": 1}"`. Decode JSON-escape sequences and recurse.
+ *
+ *   2. Python-repr-style JSON: starts with `\{` or `\[` (a literal backslash
+ *      followed by a structural delimiter). This is the format produced by
+ *      Python's `json.dumps(...)` when wrapped in another layer, or by any
+ *      shell that prints a JSON string with escaped delimiters. Strip the
+ *      leading backslash from every `\{`, `\}`, `\[`, `\]`, `\"`, `\'`, and
+ *      `\\`. The result is the inner JSON string; recurse.
+ *
+ * If neither pattern matches, return `null` so the caller falls through to
+ * the regular tokenize + reconstruct pipeline.
+ */
+function tryUnescapeStringified(input: string, outerResult: CleanResult): CleanResult | null {
+  // Find the first non-whitespace character.
+  let i = 0;
+  while (i < input.length && /\s/.test(input[i]!)) i += 1;
+  if (i >= input.length) return null;
+
+  const preText = input.slice(0, i);
+  if (preText) outerResult.removed.push(preText);
+
+  // Pattern 1: a JSON string (starts with `"`).
+  if (input[i] === '"') {
+    return unescapeJsonString(input, i, outerResult);
+  }
+
+  // Pattern 2: Python-repr-style JSON (starts with `\{` or `\[`).
+  if (input[i] === '\\' && (input[i + 1] === '{' || input[i + 1] === '[')) {
+    return unescapePythonRepr(input, i, outerResult);
+  }
+
+  // Pattern 3: structurally-broken JSON starting with `{` or `[` followed by
+  // a backslash-escaped delimiter. E.g. `{\"staff": ...}` is Python's
+  // `repr()` of a JSON string — the outer braces are not escaped, but the
+  // inner quotes are. We treat the whole input as a Python-repr string
+  // starting at `i` (the `{`).
+  if ((input[i] === '{' || input[i] === '[') && input[i + 1] === '\\') {
+    return unescapePythonRepr(input, i, outerResult);
+  }
+
+  return null;
+}
+
+/**
+ * Decode a JSON string starting at `i` (the opening `"`). Honors backslash
+ * escapes. Recurses through `cleanJson` on the decoded content.
+ */
+function unescapeJsonString(input: string, i: number, outerResult: CleanResult): CleanResult {
+  let j = i + 1;
+  let decoded = '';
+  while (j < input.length) {
+    const ch = input[j]!;
+    if (ch === '\\') {
+      if (j + 1 >= input.length) {
+        outerResult.removed.push(input.slice(i));
+        outerResult.repairLog.push('Removed 1 unclosed string');
+        return compileFailure(outerResult);
+      }
+      const next = input[j + 1]!;
+      switch (next) {
+        case '"':  decoded += '"';  j += 2; break;
+        case '\\': decoded += '\\'; j += 2; break;
+        case '/':  decoded += '/';  j += 2; break;
+        case 'b':  decoded += '\b'; j += 2; break;
+        case 'f':  decoded += '\f'; j += 2; break;
+        case 'n':  decoded += '\n'; j += 2; break;
+        case 'r':  decoded += '\r'; j += 2; break;
+        case 't':  decoded += '\t'; j += 2; break;
+        case 'u': {
+          if (j + 5 < input.length) {
+            const hex = input.slice(j + 2, j + 6);
+            const code = parseInt(hex, 16);
+            if (Number.isFinite(code)) {
+              decoded += String.fromCharCode(code);
+              j += 6;
+              break;
+            }
+          }
+          decoded += ch + next;
+          j += 2;
+          break;
+        }
+        default:
+          decoded += ch + next;
+          j += 2;
+          break;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      const tail = input.slice(j + 1);
+      if (tail) outerResult.removed.push(tail);
+      return finalizeRecurse(decoded, outerResult);
+    }
+    decoded += ch;
+    j += 1;
+  }
+
+  outerResult.removed.push(input.slice(i));
+  outerResult.repairLog.push('Removed 1 unclosed string');
+  return compileFailure(outerResult);
+}
+
+/**
+ * Decode a Python-repr-style escaped JSON starting at `i` (the leading `\`).
+ * Strips one leading backslash from each of `\{`, `\}`, `\[`, `\]`, `\"`,
+ * `\'`, `\\`. The result is the inner JSON string; recurse.
+ */
+function unescapePythonRepr(input: string, i: number, outerResult: CleanResult): CleanResult {
+  let out = '';
+  let j = i;
+  outerResult.repairLog.push('Unescaped Python-repr delimiters');
+  while (j < input.length) {
+    const ch = input[j]!;
+    if (ch === '\\') {
+      if (j + 1 >= input.length) {
+        out += ch;
+        break;
+      }
+      const next = input[j + 1]!;
+      // Strip the backslash from any reserved delimiter or escape.
+      if ('{}[],:"\'\\'.includes(next)) {
+        out += next;
+        j += 2;
+        continue;
+      }
+      // Unknown escape — keep the literal so the data isn't lost.
+      out += ch + next;
+      j += 2;
+      continue;
+    }
+    out += ch;
+    j += 1;
+  }
+  return finalizeRecurse(out, outerResult);
+}
+
+function finalizeRecurse(decoded: string, outerResult: CleanResult): CleanResult {
+  const inner = cleanJson(decoded);
+  // Merge: the inner result's fields win; `removed` is the union of
+  // outer pre-text + tail + inner removals.
+  return {
+    ...inner,
+    removed: [...inner.removed],
+  };
+}
+
+function compileFailure(result: CleanResult): CleanResult {
+  result.parsed = null;
+  result.cleaned = 'null';
+  result.ok = false;
   return result;
 }
 

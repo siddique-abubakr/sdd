@@ -162,6 +162,23 @@ function has(name: string, cond: boolean, detail: string) {
   has('18.removed', r.removed.length === 5, `removed length: ${r.removed.length}`);
 }
 
+// 19. Stringified JSON (starts with `"`) is decoded and recursed.
+{
+  const r = cleanJson('"{\\"a\\": 1, \\"b\\": [2, 3]}"');
+  eq('19.parsed', r.parsed, { a: 1, b: [2, 3] });
+  has('19.cleaned', r.cleaned === '{"a":1,"b":[2,3]}', `cleaned: ${r.cleaned}`);
+  eq('19.ok', r.ok, true);
+}
+
+// 20. Python-repr-style JSON (starts with `{<` or `{\\` etc.) is unescaped.
+{
+  // The file's literal content is `{\"staff\": {}, \"attachments\": [], \"rubric\": ...}`.
+  // After unescape it becomes `{"staff": {}, "attachments": [], "rubric": ...}`.
+  const r = cleanJson('{\\"a\\": 1, \\"b\\": 2}');
+  eq('20.parsed', r.parsed, { a: 1, b: 2 });
+  eq('20.ok', r.ok, true);
+}
+
 if (failed > 0) {
   console.error(`\n${failed} test(s) failed`);
   process.exit(1);
