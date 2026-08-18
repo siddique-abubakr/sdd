@@ -172,11 +172,28 @@ function has(name: string, cond: boolean, detail: string) {
 
 // 20. Python-repr-style JSON (starts with `{<` or `{\\` etc.) is unescaped.
 {
-  // The file's literal content is `{\"staff\": {}, \"attachments\": [], \"rubric\": ...}`.
+  // The file's literal content is `{\"staff": {}, \"attachments\": [], \"rubric": ...}`.
   // After unescape it becomes `{"staff": {}, "attachments": [], "rubric": ...}`.
   const r = cleanJson('{\\"a\\": 1, \\"b\\": 2}');
   eq('20.parsed', r.parsed, { a: 1, b: 2 });
   eq('20.ok', r.ok, true);
+}
+
+// 21. Stray token with `\\"hello\\"` is one chunk (the JSON-escape pairs are
+// unit-pairs in the stray accumulator, not shed).
+{
+  const r = cleanJson('{"a": 1, "b": <\\"hello\\">, "c": 3}');
+  // The whole <\\"hello\\"> is dropped; a and c survive.
+  eq('21.parsed', r.parsed, { a: 1, c: 3 });
+  const expected = '<\\"hello\\">';
+  has('21.removed', r.removed.includes(expected), `removed: ${r.removed.join(' | ')}`);
+}
+
+// 22. Stray token with `\n` (newline escape) is one chunk.
+{
+  const r = cleanJson('{"a": 1, "b": <a\\nb>, "c": 3}');
+  eq('22.parsed', r.parsed, { a: 1, c: 3 });
+  has('22.removed', r.removed.includes('<a\\nb>'), `removed: ${r.removed.join(' | ')}`);
 }
 
 if (failed > 0) {

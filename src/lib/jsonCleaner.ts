@@ -437,12 +437,30 @@ function tokenize(input: string, result: CleanResult): RawToken[] {
     // stray symbols (`<`, `>`, `=`, `@`, etc.) are part of the chunk
     // so the dropped fragment is preserved verbatim.
     //
+    // JSON-escape sequences (`\\`, `\"`, `\/`, `\b`, `\f`, `\n`, `\r`,
+    // `\t`, `\uXXXX`) are kept as unit-pairs so a stray token like
+    // `<\\"hello\\">` is one chunk, not three.
+    //
     // This is the "filter through the whole JSON" rule: every stray
     // chunk between two JSON tokens is dropped, the original substring
     // survives, and the next JSON token is then processed normally.
     let j = i;
     while (j < input.length) {
       const c = input[j]!;
+      if (c === '\\') {
+        // Look ahead: if the next char is a JSON-escape continuation,
+        // consume it too. Otherwise, include just the `\` alone.
+        const next = input[j + 1];
+        if (next === '\\' || next === '"' || next === '/' || next === 'b' || next === 'f' ||
+            next === 'n' || next === 'r' || next === 't' || next === 'u') {
+          j += 2;
+          continue;
+        }
+        // `\` followed by something that's not a JSON-escape continuation.
+        // Include just the `\` alone in the chunk.
+        j += 1;
+        continue;
+      }
       if ('{}[],:'.includes(c)) break;
       if (c === '"' || c === "'") break;
       j += 1;
