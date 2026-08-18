@@ -262,16 +262,20 @@ function tokenize(input: string, result: CleanResult): RawToken[] {
 
     // ---- anything else: stray token ----
     // Accumulate the longest contiguous run of "non-JSON" characters so
-    // we don't shred `<drop me>` into ['<','drop','me','>']. Stop at
-    // structural punctuation, a quote, a digit, or a negative sign
-    // (which would start a JSON number). Letters and whitespace are part
-    // of the chunk so we capture `<drop me>` as one dropped token.
+    // we don't shred `<drop me>` into ['<','drop','me','>']. Stop ONLY
+    // at structural punctuation or a quote (i.e. something that could
+    // start a separate JSON token). Letters, digits, whitespace, and
+    // stray symbols (`<`, `>`, `=`, `@`, etc.) are part of the chunk
+    // so the dropped fragment is preserved verbatim.
+    //
+    // This is the "filter through the whole JSON" rule: every stray
+    // chunk between two JSON tokens is dropped, the original substring
+    // survives, and the next JSON token is then processed normally.
     let j = i;
     while (j < input.length) {
       const c = input[j]!;
       if ('{}[],:'.includes(c)) break;
       if (c === '"' || c === "'") break;
-      if (/[0-9\-]/.test(c)) break;
       j += 1;
     }
     const chunk = input.slice(i, j);

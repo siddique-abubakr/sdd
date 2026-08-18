@@ -120,6 +120,48 @@ function has(name: string, cond: boolean, detail: string) {
   has('12.verbatim', r.removed.includes('<weird thing>'), `removed: ${r.removed.join(' | ')}`);
 }
 
+// 13. Multiple stray tokens in the value position are preserved as one chunk.
+{
+  const r = cleanJson('{"a": <drop1> <drop2>, "b": 1}');
+  eq('13.parsed', r.parsed, { b: 1 });
+  has('13.removed', r.removed.includes('<drop1> <drop2>'), `removed: ${r.removed.join(' | ')}`);
+}
+
+// 14. Multiple stray tokens across multiple keys are all dropped.
+{
+  const r = cleanJson('{"a": 1, "b": <one>, "c": 2, "d": <two>, "e": 3}');
+  eq('14.parsed', r.parsed, { a: 1, c: 2, e: 3 });
+  has('14.removed', r.removed.includes('<one>') && r.removed.includes('<two>'), `removed: ${r.removed.join(' | ')}`);
+}
+
+// 15. Stray tokens in arrays are dropped.
+{
+  const r = cleanJson('{"arr": [1, <drop>, 2, 3, <drop>, 4]}');
+  eq('15.parsed', r.parsed, { arr: [1, 2, 3, 4] });
+  has('15.removed', r.removed.length === 2, `removed length: ${r.removed.length}`);
+}
+
+// 16. Stray tokens in nested objects are dropped.
+{
+  const r = cleanJson('{"a": {"b": <drop>, "c": 1}, "d": 2}');
+  eq('16.parsed', r.parsed, { a: { c: 1 }, d: 2 });
+  has('16.removed', r.removed.includes('<drop>'), `removed: ${r.removed.join(' | ')}`);
+}
+
+// 17. Three drops in a row.
+{
+  const r = cleanJson('{"a": <one>, "b": <two>, "c": <three>}');
+  eq('17.parsed', r.parsed, {});
+  has('17.removed', r.removed.length === 3, `removed length: ${r.removed.length}`);
+}
+
+// 18. The filter runs through the WHOLE JSON — no early exit on first violation.
+{
+  const r = cleanJson('[<a>, 1, <b>, 2, <c>, 3, <d>, 4, <e>]');
+  eq('18.parsed', r.parsed, [1, 2, 3, 4]);
+  has('18.removed', r.removed.length === 5, `removed length: ${r.removed.length}`);
+}
+
 if (failed > 0) {
   console.error(`\n${failed} test(s) failed`);
   process.exit(1);
