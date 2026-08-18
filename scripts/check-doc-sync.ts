@@ -346,8 +346,10 @@ function escape(s: string): string {
 const EXPORT_RE = (name: string) =>
   new RegExp(`export\\s+(?:default\\s+)?(?:async\\s+)?(?:function|const|class|interface|type)\\s+${escape(name)}\\b`);
 const INTERFACE_FIELD_RE = (name: string) =>
-  // `^` so we don't match inside method bodies; `(\s*:)` to catch field declarations
-  new RegExp(`(?:^|\\n)\\s*${escape(name)}\\s*\\?\\s*:\\s*\\w+`, 'm');
+  // `^` so we don't match inside method bodies; `?\s*:\s*` to catch field
+  // declarations (an optional `?` for optional fields, then `:` and the
+  // type). The `?` is part of the type-modifier syntax, not a quantifier.
+  new RegExp(`(?:^|\\n)\\s*${escape(name)}\\??\\s*:\\s*\\w+`, 'm');
 
 // --- Resolvers --------------------------------------------------------------
 
