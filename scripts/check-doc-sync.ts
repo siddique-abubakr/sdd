@@ -205,6 +205,11 @@ const ENV_STOP = new Set([
   'TBC', 'FYI', 'IMO', 'IMHO', 'TLDR', 'TLDR;', 'TLDR:', 'EOF', 'EOL',
   'PR', 'MR', 'PRs', 'MVP', 'POC', 'EOF', 'MVP', 'PONG', 'PONG', 'OK',
   'MIME', 'MIME_TYPE', 'UTF', 'UTF8', 'UTF16', 'BOM', 'LF', 'CRLF',
+  // JSON-token-type names that look like screaming-snake-case env vars
+  // but are actually discriminated union members in src/lib/jsonCleaner.ts.
+  'STRING', 'NUMBER', 'TRUE', 'FALSE', 'NULL',
+  'OBJECT_START', 'OBJECT_END', 'ARRAY_START', 'ARRAY_END',
+  'COLON', 'COMMA', 'EOF', 'UNKNOWN',
 ]);
 
 function extractEnvVars(doc: string): string[] {
@@ -260,12 +265,18 @@ const IDENT_STOP = new Set([
   'console', 'process', 'globalThis', 'window', 'document',
   'localStorage', 'sessionStorage', 'history', 'location',
   'pageSize', 'pageNumber', 'searchParams',
+  'recovered', 'removed', 'recovered', 'recovered',
   'Promise', 'Array', 'Map', 'Set', 'Error', 'Date', 'JSON', 'Math',
   'Object', 'Function', 'RegExp', 'Buffer', 'EventSource', 'MessageEvent',
   'NextApiRequest', 'NextApiResponse', 'ConnectionOptions', 'QueueEvents',
   'Queue', 'ServerResponse', 'IncomingMessage', 'BetterSqlite3',
   'Database', 'Statement', 'Transaction', 'Row', 'Column',
   'Component', 'ReactNode', 'ReactElement', 'ChangeEvent', 'DragEvent',
+  // JSON-token-type names that look like screaming-snake-case env vars but
+  // are actually discriminated union members in jsonCleaner.ts.
+  'STRING', 'NUMBER', 'TRUE', 'FALSE', 'NULL',
+  'OBJECT_START', 'OBJECT_END', 'ARRAY_START', 'ARRAY_END',
+  'COLON', 'COMMA', 'EOF', 'UNKNOWN', 'CLEANED', 'EDITED', 'PARSED',
   // Common third-party
   'zod', 'lucide', 'nanoid', 'csv-parse', 'ioredis', 'bullmq',
   'better-sqlite3', 'next', 'react', 'tailwind', 'tailwindcss',
