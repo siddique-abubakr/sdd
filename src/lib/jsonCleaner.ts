@@ -1,585 +1,604 @@
-// Pure, deterministic JSON repair loop.
+// JSON cleaner as a proper compiler.
 //
-// Take any string (well-formed, partially-formed, or junk) and try hard to
-// produce a valid JSON.parse-able output. The function is total: it always
-// returns a CleanResult. The `ok` flag indicates whether the final parse
-// succeeded; `repaired` lists every fragment that was wrapped or replaced
-// (so the UI can show the user what was lost).
+// Two-stage pipeline: tokenize -> reconstruct. The tokenizer walks the input
+// character-by-character and emits a typed stream of tokens. The reconstructor
+// walks the token stream and emits a JSON tree. Tokens that don't conform to
+// the JSON grammar are tagged UNKNOWN and dropped from the output; their
+// original substrings are preserved verbatim in the `removed` field so the
+// user can copy them back.
 //
-// The repair loop runs the strategies in order, then retries parsing. If the
-// parse succeeds on the first try, the loop short-circuits to 1 iteration
-// with an empty repairLog. Otherwise each iteration tries more strategies.
-// The loop is bounded by `maxIterations` (default 6) to keep the worst case
-// fast for adversarial input.
+// Why not a regex-loop: in the previous version, an unparseable stray like
+// `<gibberish>` was wrapped as a quoted string and silently slipped into the
+// parsed output as the literal `"<gibberish>"`. This is a real bug: it
+// looks like JSON data even though it never was. The compiler model drops
+// the token instead; the user sees it in the removed panel and decides
+// whether it's actual data or junk.
 
 export interface CleanResult {
-  /** true if the final parse succeeded. */
+  /** True if the input was at least partially tokenizable AND reconstructable. */
   ok: boolean;
-  /** The cleaned JSON string. May be partial if `ok` is false. */
+  /** A JSON.stringify-equivalent of the clean tree. Always valid JSON. */
   cleaned: string;
-  /** The parsed JSON, or null if every parse attempt failed. */
+  /** The reconstructed JSON tree. May be null if the input was entirely junk. */
   parsed: unknown | null;
-  /** How many fix-and-reparse loops we ran. Always >= 1. */
+  /** Always 1 — the pipeline is single-pass. Reserved for future multi-pass. */
   iterations: number;
-  /** Human-readable list of changes, in order. */
+  /** Human-readable list of drops. */
   repairLog: string[];
-  /** Tokens we had to wrap or skip because they couldn't be coerced. */
-  recovered: string[];
+  /** Verbatim source fragments that were dropped from the output. */
+  removed: string[];
 }
 
-const DEFAULT_MAX_ITERATIONS = 6;
+// --- Token types ------------------------------------------------------------
+
+type Token =
+  | { kind: 'STRING'; value: string }
+  | { kind: 'NUMBER'; value: number }
+  | { kind: 'TRUE' }
+  | { kind: 'FALSE' }
+  | { kind: 'NULL' }
+  | { kind: 'OBJECT_START' }
+  | { kind: 'OBJECT_END' }
+  | { kind: 'ARRAY_START' }
+  | { kind: 'ARRAY_END' }
+  | { kind: 'COLON' }
+  | { kind: 'COMMA' }
+  | { kind: 'EOF' };
+
+type RawToken = Token | { kind: 'UNKNOWN'; text: string };
+
+// --- Entry point -------------------------------------------------------------
+
 const STRING_TRUNCATE = 100;
 const COLLAPSE_THRESHOLD = 50;
 
-// --- Entry point -----------------------------------------------------------
-
-export function cleanJson(input: string, maxIterations = DEFAULT_MAX_ITERATIONS): CleanResult {
-  const repairLog: string[] = [];
-  const recovered: string[] = [];
-
-  if (typeof input !== 'string') {
-    return { ok: false, cleaned: '', parsed: null, iterations: 1, repairLog, recovered };
-  }
-
-  let current = input;
-  let lastIteration = 0;
-
-  // Iteration 1 includes the original parse attempt: if it succeeds, we
-  // return immediately. Otherwise we apply all strategies and try again.
-  for (let i = 1; i <= maxIterations; i += 1) {
-    lastIteration = i;
-    // Strategy 1: trim BOM + leading whitespace.
-    if (i === 1) {
-      const before = current;
-      current = stripBom(current);
-      current = current.trim();
-      if (current !== before) {
-        repairLog.push('Trimmed BOM + leading whitespace');
-      }
-    }
-
-    // Try to parse as-is.
-    const direct = tryParse(current);
-    if (direct.ok) {
-      return {
-        ok: true,
-        cleaned: current,
-        parsed: direct.value,
-        iterations: i,
-        repairLog,
-        recovered,
-      };
-    }
-
-    // Apply the remaining strategies in order. Each strategy logs a single
-    // human-readable entry if it changed anything.
-    let touched = false;
-
-    // Strategy 2: strip JS-style comments.
-    {
-      const before = current;
-      current = stripComments(current);
-      if (current !== before) {
-        const removed = countCommentsRemoved(before, current);
-        repairLog.push(`Stripped ${removed} comment${removed === 1 ? '' : 's'}`);
-        touched = true;
-      }
-    }
-
-    // Strategy 3: remove trailing commas.
-    {
-      const before = current;
-      current = removeTrailingCommas(current);
-      if (current !== before) {
-        const removed = countCommasRemoved(before, current);
-        repairLog.push(`Removed ${removed} trailing comma${removed === 1 ? '' : 's'}`);
-        touched = true;
-      }
-    }
-
-    // Strategy 4: smart-quote single-quoted strings.
-    {
-      const before = current;
-      current = smartQuoteSingleQuotes(current);
-      if (current !== before) {
-        repairLog.push('Converted single-quoted strings to double-quoted');
-        touched = true;
-      }
-    }
-
-    // Strategy 5: normalize Python / JS literals.
-    {
-      const before = current;
-      current = normalizeLiterals(current);
-      if (current !== before) {
-        const changed = (before === current) ? 0 : (current.match(/true|false|null/g)?.length ?? 0);
-        if (changed > 0) {
-          repairLog.push(`Normalized ${changed} non-JSON literal${changed === 1 ? '' : 's'}`);
-          touched = true;
-        }
-      }
-    }
-
-    // Strategy 6: close unclosed quotes/brackets/braces.
-    {
-      const before = current;
-      current = balanceDelimiters(current);
-      if (current !== before) {
-        const fragments = describeUnclosed(before, current);
-        repairLog.push(`Closed ${fragments}`);
-        touched = true;
-      }
-    }
-
-    // Strategy 7: wrap unparseable fragments as quoted strings.
-    {
-      const before = current;
-      current = wrapUnparseableFragments(current, recovered);
-      if (current !== before) {
-        const wrapped = recovered.length;
-        if (wrapped > 0) {
-          repairLog.push(`Wrapped ${wrapped} unparseable fragment${wrapped === 1 ? '' : 's'} as strings`);
-          touched = true;
-        }
-      }
-    }
-
-    // Try to parse again.
-    const retried = tryParse(current);
-    if (retried.ok) {
-      return {
-        ok: true,
-        cleaned: current,
-        parsed: retried.value,
-        iterations: i,
-        repairLog,
-        recovered,
-      };
-    }
-
-    // No strategy changed anything this iteration. Break to avoid an infinite
-    // loop on the same input.
-    if (!touched) {
-      break;
-    }
-  }
-
-  // Could not parse. Return what we have plus everything we recovered.
-  // The loop may have exited early via `break` (no progress was made);
-  // report the iteration count at the point of exit, not the upper bound.
-  return {
+export function cleanJson(input: string): CleanResult {
+  const result: CleanResult = {
     ok: false,
-    cleaned: current,
+    cleaned: 'null',
     parsed: null,
-    iterations: lastIteration,
-    repairLog,
-    recovered,
+    iterations: 1,
+    repairLog: [],
+    removed: [],
   };
-}
 
-// --- Strategies -------------------------------------------------------------
+  if (typeof input !== 'string') return result;
 
-function stripBom(s: string): string {
-  return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
-}
+  // Step 1: tokenize.
+  const tokens = tokenize(input, result);
 
-function stripComments(input: string): string {
-  // Strip `// ...` until newline, and `/* ... */` blocks. We do NOT strip
-  // comments inside string literals — they are skipped by the quote-detection
-  // loop in the tokenizer below.
-  let out = '';
-  let i = 0;
-  let inString: '"' | "'" | null = null;
-  let escaped = false;
-  while (i < input.length) {
-    const ch = input[i]!;
-    const next = input[i + 1];
-    if (inString) {
-      out += ch;
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === inString) {
-        inString = null;
-      }
-      i += 1;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      inString = ch;
-      out += ch;
-      i += 1;
-      continue;
-    }
-    if (ch === '/' && next === '/') {
-      // Line comment: skip until newline (keep the newline).
-      i += 2;
-      while (i < input.length && input[i] !== '\n') i += 1;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      // Block comment: skip until '*/'.
-      i += 2;
-      while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) i += 1;
-      i += 2;
-      continue;
-    }
-    out += ch;
-    i += 1;
+  // Step 2: reconstruct.
+  const tree = reconstruct(tokens, result);
+
+  result.parsed = tree;
+  if (tree === null || tree === undefined) {
+    result.cleaned = 'null';
+    result.ok = false;
+  } else {
+    result.cleaned = JSON.stringify(tree);
+    result.ok = true;
   }
-  return out;
+  return result;
 }
 
-function removeTrailingCommas(input: string): string {
-  // Replace a comma that is followed only by whitespace and then a closing
-  // brace/bracket with empty. Track strings so we don't touch commas inside
-  // quoted text.
-  let out = '';
-  let i = 0;
-  let inString: '"' | "'" | null = null;
-  let escaped = false;
-  while (i < input.length) {
-    const ch = input[i]!;
-    if (inString) {
-      out += ch;
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === inString) inString = null;
-      i += 1;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      inString = ch;
-      out += ch;
-      i += 1;
-      continue;
-    }
-    if (ch === ',') {
-      // Look ahead for whitespace then ] or }.
-      let j = i + 1;
-      while (j < input.length && /\s/.test(input[j]!)) j += 1;
-      if (j < input.length && (input[j] === ']' || input[j] === '}')) {
-        // Drop the comma.
-        i += 1;
-        continue;
-      }
-    }
-    out += ch;
-    i += 1;
-  }
-  return out;
-}
+// --- Tokenizer ---------------------------------------------------------------
 
-function smartQuoteSingleQuotes(input: string): string {
-  // Find `'...'` strings and re-quote them with `"`. Escape inner double
-  // quotes and backslashes. Skip if the segment contains unescaped " or it
-  // would change meaningful escapes.
-  let out = '';
+/**
+ * Single-pass tokenizer. Tracks strings, comments, and single-quoted
+ * strings. Emits typed tokens for valid JSON tokens; when input doesn't
+ * conform, gathers the longest contiguous run of non-JSON characters and
+ * emits a single UNKNOWN token with the original text.
+ */
+function tokenize(input: string, result: CleanResult): RawToken[] {
+  const tokens: RawToken[] = [];
   let i = 0;
   let inDouble = false;
-  let escaped = false;
+  let inSingle = false;
+  let inComment: 'line' | 'block' | null = null;
+  let escape = false;
+
+  function pushUnknown(text: string) {
+    if (!text) return;
+    tokens.push({ kind: 'UNKNOWN', text });
+    result.removed.push(text);
+  }
+
   while (i < input.length) {
     const ch = input[i]!;
+
+    // ---- double-quoted string ----
     if (inDouble) {
-      out += ch;
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inDouble = false;
-      i += 1;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      out += ch;
-      i += 1;
-      continue;
-    }
-    if (ch === "'") {
-      // Look for the matching close quote (not escaped).
-      let j = i + 1;
-      let inner = '';
-      let ok = true;
-      let sqEscaped = false;
-      while (j < input.length) {
-        const c = input[j]!;
-        if (sqEscaped) {
-          inner += c;
-          sqEscaped = false;
-          j += 1;
-          continue;
-        }
-        if (c === '\\') {
-          // Drop the escape; we'll re-add it as appropriate.
-          sqEscaped = true;
-          j += 1;
-          continue;
-        }
-        if (c === "'") break;
-        // If we hit a raw double quote inside a single-quoted string, the
-        // swap would change the meaning; bail out.
-        if (c === '"') { ok = false; break; }
-        inner += c;
-        j += 1;
-      }
-      if (!ok || j >= input.length) {
-        // Couldn't safely re-quote; keep the original single-quoted span.
-        out += ch;
-        i += 1;
+      // `i` is past the opening quote (which we set inDouble = true on the
+      // previous iteration). Pass `i - 1` so scanString's `start` is the
+      // opening quote, not the first char of the content.
+      const tok = scanString(input, i - 1, '"');
+      if (tok.kind === 'closed') {
+        tokens.push({ kind: 'STRING', value: tok.value });
+        i = tok.end;
+        inDouble = false;
         continue;
       }
-      // Re-quote as double-quoted, escaping inner " and \.
-      out += '"' + inner.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
-      i = j + 1;
+      // Unclosed: everything from the start to EOF is an unclosed string.
+      // The contents are preserved verbatim in `removed`.
+      const unreachable = input.slice(tok.start + 1);
+      pushUnknown(unreachable);
+      result.repairLog.push(`Removed 1 unclosed string`);
+      i = input.length;
+      inDouble = false;
       continue;
     }
-    out += ch;
-    i += 1;
-  }
-  return out;
-}
 
-function normalizeLiterals(input: string): string {
-  // Replace Python's True/False/None and JS's undefined/NaN with JSON
-  // equivalents. Word-boundary so we don't accidentally rewrite inside a
-  // string literal like "True or false?" — but we still track strings and
-  // skip them.
-  let out = '';
-  let i = 0;
-  let inString: '"' | "'" | null = null;
-  let escaped = false;
-  while (i < input.length) {
-    const ch = input[i]!;
-    if (inString) {
-      out += ch;
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === inString) inString = null;
+    // ---- single-quoted string (Python/JS-stringy) ----
+    if (inSingle) {
+      // Read until the matching close quote, ignoring escapes. If the input
+      // doesn't have a closing quote, the entire span becomes UNKNOWN.
+      let j = i;
+      let value = '';
+      let closed = false;
+      while (j < input.length) {
+        const c = input[j]!;
+        if (c === '\\') {
+          // Take the next char literally (don't try to interpret escapes;
+          // we'll just keep the raw text).
+          if (j + 1 < input.length) {
+            value += input[j + 1]!;
+            j += 2;
+            continue;
+          }
+          j += 1;
+          continue;
+        }
+        if (c === "'") {
+          closed = true;
+          break;
+        }
+        value += c;
+        j += 1;
+      }
+      if (closed) {
+        tokens.push({ kind: 'STRING', value });
+        i = j + 1;
+        inSingle = false;
+      } else {
+        pushUnknown(input.slice(i));
+        i = input.length;
+        inSingle = false;
+      }
+      continue;
+    }
+
+    // ---- comments ----
+    if (inComment === 'line') {
+      if (ch === '\n') {
+        inComment = null;
+      }
       i += 1;
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      inString = ch;
-      out += ch;
+    if (inComment === 'block') {
+      if (ch === '*' && input[i + 1] === '/') {
+        inComment = null;
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+
+    // ---- start of a comment ----
+    if (ch === '/' && input[i + 1] === '/') {
+      inComment = 'line';
+      result.repairLog.push('Stripped 1 line comment');
+      i += 2;
+      continue;
+    }
+    if (ch === '/' && input[i + 1] === '*') {
+      inComment = 'block';
+      result.repairLog.push('Stripped 1 block comment');
+      i += 2;
+      continue;
+    }
+
+    // ---- whitespace ----
+    if (/\s/.test(ch)) {
       i += 1;
       continue;
     }
-    // Token scan: if alphabetic at this position, gather the word.
+
+    // ---- structural tokens ----
+    if (ch === '{') { tokens.push({ kind: 'OBJECT_START' }); i += 1; continue; }
+    if (ch === '}') { tokens.push({ kind: 'OBJECT_END' }); i += 1; continue; }
+    if (ch === '[') { tokens.push({ kind: 'ARRAY_START' }); i += 1; continue; }
+    if (ch === ']') { tokens.push({ kind: 'ARRAY_END' }); i += 1; continue; }
+    if (ch === ':') { tokens.push({ kind: 'COLON' }); i += 1; continue; }
+    if (ch === ',') { tokens.push({ kind: 'COMMA' }); i += 1; continue; }
+
+    // ---- start of a double-quoted string ----
+    if (ch === '"') {
+      inDouble = true;
+      i += 1;
+      continue;
+    }
+
+    // ---- start of a single-quoted string ----
+    if (ch === "'") {
+      inSingle = true;
+      i += 1;
+      continue;
+    }
+
+    // ---- numbers ----
+    if (ch === '-' || /\d/.test(ch)) {
+      const tok = scanNumber(input, i);
+      if (tok) {
+        tokens.push({ kind: 'NUMBER', value: tok.value });
+        i = tok.end;
+        continue;
+      }
+      // Fall through: -0x or 123abc -> drop the offenders.
+    }
+
+    // ---- keywords (true / false / null + Python/JS variants) ----
     if (/[A-Za-z_]/.test(ch)) {
       let j = i;
       while (j < input.length && /[A-Za-z0-9_]/.test(input[j]!)) j += 1;
       const word = input.slice(i, j);
-      if (word === 'True') { out += 'true'; i = j; continue; }
-      if (word === 'False') { out += 'false'; i = j; continue; }
-      if (word === 'None') { out += 'null'; i = j; continue; }
-      if (word === 'undefined') { out += 'null'; i = j; continue; }
-      if (word === 'NaN') { out += 'null'; i = j; continue; }
-      out += word;
+      if (word === 'true' || word === 'True') { tokens.push({ kind: 'TRUE' }); i = j; continue; }
+      if (word === 'false' || word === 'False') { tokens.push({ kind: 'FALSE' }); i = j; continue; }
+      if (word === 'null' || word === 'None') { tokens.push({ kind: 'NULL' }); i = j; continue; }
+      if (word === 'undefined' || word === 'NaN') {
+        // JS-style "no value" / "not a number" — treat as null.
+        tokens.push({ kind: 'NULL' });
+        result.repairLog.push(`Normalized ${word} → null`);
+        i = j;
+        continue;
+      }
+      // Non-conforming word (def, class, var, etc.) — drop it.
+      pushUnknown(input.slice(i, j));
+      result.repairLog.push(`Removed 1 keyword (${word})`);
       i = j;
       continue;
     }
-    out += ch;
-    i += 1;
+
+    // ---- anything else: stray token ----
+    // Accumulate the longest contiguous run of "non-JSON" characters so
+    // we don't shred `<drop me>` into ['<','drop','me','>']. Stop at
+    // structural punctuation, a quote, a digit, or a negative sign
+    // (which would start a JSON number). Letters and whitespace are part
+    // of the chunk so we capture `<drop me>` as one dropped token.
+    let j = i;
+    while (j < input.length) {
+      const c = input[j]!;
+      if ('{}[],:'.includes(c)) break;
+      if (c === '"' || c === "'") break;
+      if (/[0-9\-]/.test(c)) break;
+      j += 1;
+    }
+    const chunk = input.slice(i, j);
+    pushUnknown(chunk);
+    result.repairLog.push(`Removed ${chunk.length === 1 ? '1 stray symbol' : `1 stray token (${chunk.length} chars)`}`);
+    i = j;
   }
-  return out;
+
+  tokens.push({ kind: 'EOF' });
+  return tokens;
 }
 
-function balanceDelimiters(input: string): string {
-  // Walk the string, tracking open quotes, brackets, braces. If the input
-  // ends without closing them, append the missing closes. (Inside a string,
-  // we just trust the closing quote exists; if it doesn't, we close the
-  // string first.)
-  let out = '';
-  let i = 0;
-  let inString: '"' | "'" | null = null;
-  let escaped = false;
-  const openStack: ('[' | '{')[] = [];
-  let quotesOpened = 0;
-  let quotesClosed = 0;
+// --- Scanner helpers ---------------------------------------------------------
+
+interface StringClose {
+  kind: 'closed';
+  start: number;
+  end: number;       // index AFTER the closing quote
+  value: string;
+}
+
+function scanString(input: string, start: number, quote: '"' | "'"): StringClose | { kind: 'open'; start: number } {
+  // `start` is the index of the opening quote. We scan forward to the
+  // matching closing quote, honoring backslash escapes.
+  let i = start + 1;
+  let value = '';
   while (i < input.length) {
     const ch = input[i]!;
-    if (inString) {
-      out += ch;
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === inString) {
-        inString = null;
-        quotesClosed += 1;
-      }
-      i += 1;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      inString = ch;
-      quotesOpened += 1;
-      out += ch;
-      i += 1;
-      continue;
-    }
-    if (ch === '[' || ch === '{') {
-      openStack.push(ch);
-      out += ch;
-      i += 1;
-      continue;
-    }
-    if (ch === ']') {
-      if (openStack.length > 0 && openStack[openStack.length - 1] === '[') {
-        openStack.pop();
-      }
-      out += ch;
-      i += 1;
-      continue;
-    }
-    if (ch === '}') {
-      if (openStack.length > 0 && openStack[openStack.length - 1] === '{') {
-        openStack.pop();
-      }
-      out += ch;
-      i += 1;
-      continue;
-    }
-    out += ch;
-    i += 1;
-  }
-  // Close any unclosed string first.
-  if (inString) {
-    out += inString;
-    quotesClosed += 1;
-  }
-  // Then close any open brackets/braces in reverse order.
-  while (openStack.length > 0) {
-    out += openStack.pop() === '[' ? ']' : '}';
-  }
-  return out;
-}
-
-function wrapUnparseableFragments(input: string, recovered: string[]): string {
-  // If we still can't parse, scan for the first position where the
-  // tokenizer would be unhappy (e.g., a literal `<` from a generic, or a
-  // non-quoted token). Wrap the token at that position as a JSON string and
-  // re-try. We use a single-pass scan to find the first offending token;
-  // if none is found, the input is left as-is.
-  const { wrapped, recovered: chunk } = findAndWrapFirstOffender(input);
-  if (chunk !== null) recovered.push(chunk);
-  return wrapped;
-}
-
-// --- Helpers ---------------------------------------------------------------
-
-function tryParse(s: string): { ok: true; value: unknown } | { ok: false } {
-  try {
-    return { ok: true, value: JSON.parse(s) };
-  } catch {
-    return { ok: false };
-  }
-}
-
-function countCommentsRemoved(before: string, after: string): number {
-  // We can't tell exactly; use a heuristic: count `//` or `/*` in `before`
-  // that aren't in `after`. Cheap and good enough for the log.
-  const beforeCount = (before.match(/\/\/|\/\*/g) ?? []).length;
-  const afterCount = (after.match(/\/\/|\/\*/g) ?? []).length;
-  return Math.max(0, beforeCount - afterCount);
-}
-
-function countCommasRemoved(before: string, after: string): number {
-  const beforeCount = (before.match(/,/g) ?? []).length;
-  const afterCount = (after.match(/,/g) ?? []).length;
-  return Math.max(0, beforeCount - afterCount);
-}
-
-function describeUnclosed(before: string, after: string): string {
-  // Diff unmatched delimiters between before and after.
-  const count = (s: string, ch: string) => (s.match(new RegExp(`\\${ch}`, 'g')) ?? []).length;
-  const parts: string[] = [];
-  for (const [open, close] of [['{', '}'], ['[', ']']] as const) {
-    const beforeOpen = count(before, open);
-    const beforeClose = count(before, close);
-    const afterOpen = count(after, open);
-    const afterClose = count(after, close);
-    const unbalanced = (beforeOpen - beforeClose) - (afterOpen - afterClose);
-    if (unbalanced > 0) {
-      parts.push(`${unbalanced} unclosed ${open}${unbalanced === 1 ? '' : 's'}`);
-    }
-  }
-  // Quote imbalance: if `after` has more `"` than `before`, those are
-  // quote characters we appended to close unclosed strings. A single
-  // appended quote closes one unclosed string.
-  const beforeQuotes = count(before, '"');
-  const afterQuotes = count(after, '"');
-  if (afterQuotes > beforeQuotes) {
-    const added = (afterQuotes - beforeQuotes) / 2;
-    parts.push(`${added} unclosed quote${added === 1 ? '' : 's'}`);
-  }
-  return parts.join(' + ') || 'unclosed delimiter(s)';
-}
-
-interface WrapResult {
-  wrapped: string;
-  recovered: string | null;
-}
-
-function findAndWrapFirstOffender(input: string): WrapResult {
-  // Walk the string. Track strings + brackets so we don't misclassify
-  // punctuation inside a string. The first offender we encounter is the
-  // start of a token that should be wrapped as a string. We consume
-  // characters from the offender until we hit a structural boundary
-  // (whitespace, `,`, `}`, `]`, `:`, EOF) so the entire offending token
-  // group is wrapped as one string. This avoids the rolling-fix problem
-  // where each iteration wraps one tokenizer-tiny piece and the next
-  // iteration's tokenizer re-classifies the inserted wrapping.
-  let inString: '"' | "'" | null = null;
-  let escaped = false;
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i]!;
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === inString) inString = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      inString = ch;
-      continue;
-    }
-    // Skip JSON literals (true / false / null). The literal-normalize
-    // strategy should have already replaced True/False/None/undefined,
-    // but defensive: skip these too.
-    if (/[A-Za-z_]/.test(ch)) {
-      let j = i;
-      while (j < input.length && /[A-Za-z0-9_]/.test(input[j]!)) j += 1;
-      const word = input.slice(i, j);
-      if (word === 'true' || word === 'false' || word === 'null') {
-        i = j - 1;
+    if (ch === '\\') {
+      // Process escape sequences. We keep the original text where possible
+      // and only decode the common ones.
+      if (i + 1 < input.length) {
+        const next = input[i + 1]!;
+        switch (next) {
+          case '"': value += '"'; break;
+          case '\\': value += '\\'; break;
+          case '/': value += '/'; break;
+          case 'b': value += '\b'; break;
+          case 'f': value += '\f'; break;
+          case 'n': value += '\n'; break;
+          case 'r': value += '\r'; break;
+          case 't': value += '\t'; break;
+          case 'u':
+            if (i + 5 < input.length) {
+              const hex = input.slice(i + 2, i + 6);
+              const code = parseInt(hex, 16);
+              if (Number.isFinite(code)) {
+                value += String.fromCharCode(code);
+                i += 4;
+              } else {
+                value += next;
+              }
+            } else {
+              value += next;
+            }
+            break;
+          default: value += next; break;
+        }
+        i += 2;
         continue;
       }
+      // Trailing backslash at EOF: treat as unclosed.
+      return { kind: 'open', start };
     }
-    if (isOffenderChar(ch)) {
-      // Consume the rest of the offender token.
-      let j = i;
-      while (j < input.length && !isBoundary(input[j]!)) j += 1;
-      const chunk = input.slice(i, j);
-      const wrapped = input.slice(0, i) + '"' + chunk.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"' + input.slice(j);
-      return { wrapped, recovered: chunk };
+    if (ch === quote) {
+      return { kind: 'closed', start, end: i + 1, value };
+    }
+    value += ch;
+    i += 1;
+  }
+  return { kind: 'open', start };
+}
+
+function scanNumber(input: string, start: number): { value: number; end: number } | null {
+  // Match a JSON number: -? (0 | [1-9][0-9]*) (.[0-9]+)? ([eE][+-]?[0-9]+)?
+  const m = input.slice(start).match(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/);
+  if (!m) return null;
+  const text = m[0];
+  const n = Number(text);
+  if (!Number.isFinite(n)) return null;
+  return { value: n, end: start + text.length };
+}
+
+// --- Reconstructor ----------------------------------------------------------
+
+/**
+ * Walk the token stream and build a JSON tree. UNKNOWN tokens are NEVER
+ * emitted into the output; they're already in `result.removed` from the
+ * tokenizer pass. Structural imbalances are absorbed gracefully: an
+ * ARRAY_START without a matching ARRAY_END is treated as a single value.
+ */
+function reconstruct(tokens: RawToken[], result: CleanResult): unknown {
+  let pos = 0;
+
+  // Skip leading UNKNOWN tokens to find the first real value.
+  while (tokens[pos]?.kind === 'UNKNOWN') {
+    pos += 1;
+  }
+
+  if (pos >= tokens.length) return null;
+
+  const token = tokens[pos]!;
+  if (token.kind === 'EOF') return null;
+
+  // OBJECT_END / ARRAY_END / COMMA / COLON at the top level is structural
+  // noise (no surrounding container). The token is consumed silently.
+  if (token.kind === 'OBJECT_END' || token.kind === 'ARRAY_END' ||
+      token.kind === 'COMMA' || token.kind === 'COLON') {
+    pos += 1;
+    return reconstructFrom(tokens, pos, result);
+  }
+
+  // STRING / NUMBER / TRUE / FALSE / NULL -> a scalar value at the top level.
+  if (token.kind === 'STRING' || token.kind === 'NUMBER' || token.kind === 'TRUE' ||
+      token.kind === 'FALSE' || token.kind === 'NULL') {
+    pos += 1;
+    switch (token.kind) {
+      case 'STRING': return token.value;
+      case 'NUMBER': return token.value;
+      case 'TRUE': return true;
+      case 'FALSE': return false;
+      case 'NULL': return null;
     }
   }
-  return { wrapped: input, recovered: null };
+
+  if (token.kind === 'OBJECT_START') {
+    pos += 1;
+    return reconstructObject(tokens, pos, result);
+  }
+  if (token.kind === 'ARRAY_START') {
+    pos += 1;
+    return reconstructArray(tokens, pos, result);
+  }
+  return null;
 }
 
-function isOffenderChar(ch: string): boolean {
-  // Anything that's not JSON syntax, not whitespace, not a digit, not a
-  // valid identifier starter. The word-skip above handles `true|false|null`.
-  return !/[\s,:{}\[\]"]/.test(ch) && !/[0-9]/.test(ch) && !/[-+eE.]/.test(ch);
+function reconstructFrom(tokens: RawToken[], pos: number, result: CleanResult): unknown {
+  while (tokens[pos]?.kind === 'UNKNOWN') pos += 1;
+  if (pos >= tokens.length) return null;
+  const token = tokens[pos]!;
+  if (token.kind === 'EOF') return null;
+  if (token.kind === 'STRING' || token.kind === 'NUMBER' || token.kind === 'TRUE' ||
+      token.kind === 'FALSE' || token.kind === 'NULL') {
+    switch (token.kind) {
+      case 'STRING': return token.value;
+      case 'NUMBER': return token.value;
+      case 'TRUE': return true;
+      case 'FALSE': return false;
+      case 'NULL': return null;
+    }
+  }
+  return null;
 }
 
-function isBoundary(ch: string): boolean {
-  // Structural characters that signal end of an offender chunk. We
-  // intentionally do NOT stop at whitespace — the wrap should consume
-  // the whole fragment (including internal whitespace) so the result
-  // is one quoted string, not two adjacent ones.
-  return /[,{}\[\]:]/.test(ch);
+function reconstructObject(tokens: RawToken[], pos: number, result: CleanResult): Record<string, unknown> {
+  const obj: Record<string, unknown> = {};
+  let expectKey = true;
+
+  while (pos < tokens.length) {
+    while (tokens[pos]?.kind === 'UNKNOWN') pos += 1;
+    const token = tokens[pos]!;
+    if (!token || token.kind === 'EOF' || token.kind === 'OBJECT_END') {
+      return obj;
+    }
+
+    if (expectKey) {
+      if (token.kind === 'COMMA' || token.kind === 'COLON') {
+        pos += 1;
+        continue;
+      }
+      if (token.kind === 'STRING' || token.kind === 'NUMBER' ||
+          token.kind === 'TRUE' || token.kind === 'FALSE' || token.kind === 'NULL') {
+        const keyValue = ((): string | number | boolean | null => {
+          switch (token.kind) {
+            case 'STRING': return token.value;
+            case 'NUMBER': return token.value;
+            case 'TRUE': return true;
+            case 'FALSE': return false;
+            case 'NULL': return null;
+            default: return null;
+          }
+        })();
+        const key = String(keyValue);
+        pos += 1;
+        // Skip the COLON if present (don't skip UNKNOWN tokens — we need
+        // isPureUnknown to see them).
+        while (tokens[pos]?.kind === 'COLON') {
+          pos += 1;
+        }
+        // If the value position is UNKNOWN-only (no actual value token),
+        // drop the key entirely. The dropped fragment is already in
+        // `result.removed` from the tokenizer pass.
+        if (isPureUnknown(tokens, pos)) {
+          while (pos < tokens.length) {
+            const t = tokens[pos]!;
+            if (t.kind === 'EOF' || t.kind === 'OBJECT_END' ||
+                t.kind === 'ARRAY_END' || t.kind === 'COMMA' ||
+                t.kind === 'COLON') break;
+            pos += 1;
+          }
+          expectKey = false;
+          continue;
+        }
+        // Skip UNKNOWN tokens between colon and value (rare).
+        while (tokens[pos]?.kind === 'UNKNOWN') pos += 1;
+        const { value, nextPos } = readValue(tokens, pos, result);
+        obj[key] = value;
+        pos = nextPos;
+        expectKey = false;
+        continue;
+      }
+      pos += 1;
+      continue;
+    }
+
+    if (token.kind === 'COMMA') {
+      pos += 1;
+      expectKey = true;
+      continue;
+    }
+    return obj;
+  }
+  return obj;
+}
+
+function isPureUnknown(tokens: RawToken[], pos: number): boolean {
+  // True when `pos` points at a run of UNKNOWN tokens followed by a
+  // structural token (EOF, OBJECT_END, ARRAY_END, COMMA, COLON) without
+  // any actual JSON value token in between.
+  let sawUnknown = false;
+  while (pos < tokens.length) {
+    const t = tokens[pos]!;
+    if (t.kind === 'UNKNOWN') {
+      sawUnknown = true;
+      pos += 1;
+      continue;
+    }
+    if (t.kind === 'EOF' || t.kind === 'OBJECT_END' ||
+        t.kind === 'ARRAY_END' || t.kind === 'COMMA' ||
+        t.kind === 'COLON') {
+      return sawUnknown;
+    }
+    // Some other token (e.g. STRING/NUMBER) — value is real.
+    return false;
+  }
+  return sawUnknown;
+}
+
+function reconstructArray(tokens: RawToken[], pos: number, result: CleanResult): unknown[] {
+  const arr: unknown[] = [];
+  let expectValue = true;
+
+  while (pos < tokens.length) {
+    while (tokens[pos]?.kind === 'UNKNOWN') pos += 1;
+    const token = tokens[pos]!;
+    if (!token || token.kind === 'EOF' || token.kind === 'ARRAY_END') {
+      return arr;
+    }
+
+    if (expectValue) {
+      if (token.kind === 'COMMA') {
+        pos += 1;
+        continue;
+      }
+      const { value, nextPos } = readValue(tokens, pos, result);
+      arr.push(value);
+      pos = nextPos;
+      expectValue = false;
+      continue;
+    }
+
+    if (token.kind === 'COMMA') {
+      pos += 1;
+      expectValue = true;
+      continue;
+    }
+    return arr;
+  }
+  return arr;
+}
+
+function readValue(tokens: RawToken[], pos: number, _result: CleanResult): { value: unknown; nextPos: number } {
+  while (tokens[pos]?.kind === 'UNKNOWN') pos += 1;
+  const token = tokens[pos]!;
+  if (!token) return { value: null, nextPos: pos };
+  if (token.kind === 'EOF' || token.kind === 'OBJECT_END' || token.kind === 'ARRAY_END' ||
+      token.kind === 'COMMA' || token.kind === 'COLON') {
+    return { value: null, nextPos: pos };
+  }
+  switch (token.kind) {
+    case 'STRING': return { value: token.value, nextPos: pos + 1 };
+    case 'NUMBER': return { value: token.value, nextPos: pos + 1 };
+    case 'TRUE': return { value: true, nextPos: pos + 1 };
+    case 'FALSE': return { value: false, nextPos: pos + 1 };
+    case 'NULL': return { value: null, nextPos: pos + 1 };
+    case 'OBJECT_START': {
+      const value = reconstructObject(tokens, pos + 1, _result);
+      // Find the matching OBJECT_END (or EOF).
+      let nextPos = pos + 1;
+      let depth = 1;
+      while (nextPos < tokens.length && depth > 0) {
+        const t = tokens[nextPos]!;
+        if (t.kind === 'OBJECT_START') depth += 1;
+        else if (t.kind === 'OBJECT_END') depth -= 1;
+        if (depth === 0) break;
+        nextPos += 1;
+      }
+      // nextPos is the position of the matching OBJECT_END (or one past EOF).
+      const endPos = nextPos < tokens.length && tokens[nextPos]!.kind === 'OBJECT_END' ? nextPos + 1 : nextPos;
+      return { value, nextPos: endPos };
+    }
+    case 'ARRAY_START': {
+      const value = reconstructArray(tokens, pos + 1, _result);
+      let nextPos = pos + 1;
+      let depth = 1;
+      while (nextPos < tokens.length && depth > 0) {
+        const t = tokens[nextPos]!;
+        if (t.kind === 'ARRAY_START') depth += 1;
+        else if (t.kind === 'ARRAY_END') depth -= 1;
+        if (depth === 0) break;
+        nextPos += 1;
+      }
+      const endPos = nextPos < tokens.length && tokens[nextPos]!.kind === 'ARRAY_END' ? nextPos + 1 : nextPos;
+      return { value, nextPos: endPos };
+    }
+    default: return { value: null, nextPos: pos };
+  }
 }
 
 // --- Exports for the UI ----------------------------------------------------
