@@ -19,6 +19,12 @@ export function Layout({ children }: { children: ReactNode }) {
             <span className="hidden sm:inline text-[11px] uppercase tracking-[0.2em] text-zinc-500">
               internal
             </span>
+            <Link
+              href="/tools/json-cleaner"
+              className="text-[11px] uppercase tracking-[0.2em] text-zinc-400 hover:text-zinc-100"
+            >
+              json cleaner
+            </Link>
             <NotificationBell />
           </div>
         </div>
