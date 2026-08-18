@@ -205,6 +205,8 @@ const ENV_STOP = new Set([
   'TBC', 'FYI', 'IMO', 'IMHO', 'TLDR', 'TLDR;', 'TLDR:', 'EOF', 'EOL',
   'PR', 'MR', 'PRs', 'MVP', 'POC', 'EOF', 'MVP', 'PONG', 'PONG', 'OK',
   'MIME', 'MIME_TYPE', 'UTF', 'UTF8', 'UTF16', 'BOM', 'LF', 'CRLF',
+  // XXXX is the placeholder in JSON-escape sequences (`\uXXXX`).
+  'XXXX',
   // JSON-token-type names that look like screaming-snake-case env vars
   // but are actually discriminated union members in src/lib/jsonCleaner.ts.
   'STRING', 'NUMBER', 'TRUE', 'FALSE', 'NULL',
@@ -266,6 +268,10 @@ const IDENT_STOP = new Set([
   'localStorage', 'sessionStorage', 'history', 'location',
   'pageSize', 'pageNumber', 'searchParams',
   'recovered', 'removed', 'recovered', 'recovered',
+  // Field names from the test.json JSON fixture used by the json-cleaner
+  // acceptance test. They're not exported TS identifiers but the spec
+  // references them.
+  'criterias', 'feedback', 'automated', 'staff', 'attachments', 'rubric', 'scoring_method',
   'Promise', 'Array', 'Map', 'Set', 'Error', 'Date', 'JSON', 'Math',
   'Object', 'Function', 'RegExp', 'Buffer', 'EventSource', 'MessageEvent',
   'NextApiRequest', 'NextApiResponse', 'ConnectionOptions', 'QueueEvents',
