@@ -74,10 +74,10 @@ export default function JsonCleanerPage() {
   const statusLine = trimmedInput.length === 0
     ? 'no input'
     : !result
-      ? 'press Clean to repair and validate'
+      ? 'press Clean to compile + validate'
       : result.ok
-        ? `Parsed successfully in ${result.iterations} iteration${result.iterations === 1 ? '' : 's'} · ${result.repairLog.length} change${result.repairLog.length === 1 ? '' : 's'}.`
-        : `Could not parse. ${result.repairLog.length} change${result.repairLog.length === 1 ? '' : 's'} applied, ${result.recovered.length} fragment${result.recovered.length === 1 ? '' : 's'} recovered.`;
+        ? `Compiled cleanly · ${result.repairLog.length} change${result.repairLog.length === 1 ? '' : 's'} applied · ${result.removed.length} token${result.removed.length === 1 ? '' : 's'} removed.`
+        : `Could not parse. ${result.repairLog.length} change${result.repairLog.length === 1 ? '' : 's'} applied, ${result.removed.length} fragment${result.removed.length === 1 ? '' : 's'} removed.`;
 
   return (
     <Layout>
@@ -92,10 +92,12 @@ export default function JsonCleanerPage() {
         </div>
         <h1 className="mt-1 text-3xl font-semibold text-zinc-50">JSON Cleaner</h1>
         <p className="mt-2 text-zinc-400 max-w-2xl">
-          Paste any text. We repair common authoring mistakes (trailing commas,
-          single-quoted strings, unclosed brackets, Python literals, comments)
-          until it parses, then walk the result. No data is silently lost —
-          anything we had to wrap is surfaced in the recovered panel.
+          Paste any text. We tokenize it like a JSON parser and rebuild it
+          cleanly. Tokens that do not conform to the JSON grammar (stray
+          symbols, malformed fragments, unparseable quotes) are dropped
+          from the output — never wrapped as strings. The dropped
+          fragments are preserved verbatim in the panel below so you can
+          copy them back if they were real data.
         </p>
       </section>
 
@@ -163,15 +165,16 @@ export default function JsonCleanerPage() {
 
           {result && !result.ok ? (
             <div className="rounded-md border border-accent-fail/40 bg-accent-fail/5 p-4 text-sm text-accent-fail">
-              We could not parse this input. The recovered fragments below are
-              preserved verbatim; you can copy them back into the input.
+              We could not parse this input. The removed fragments below are
+              preserved verbatim; you can copy them back into the input if
+              they were real data.
             </div>
           ) : null}
 
           {result && result.repairLog.length > 0 ? (
             <div className="rounded-md border border-zinc-800 bg-zinc-900/40 p-4">
               <div className="text-[10px] uppercase tracking-[0.2em] text-zinc-500 mb-2">
-                repair log ({result.repairLog.length})
+                compile log ({result.repairLog.length})
               </div>
               <ul className="list-disc list-inside text-[12px] text-zinc-300 space-y-1">
                 {result.repairLog.map((line, i) => (
@@ -181,13 +184,18 @@ export default function JsonCleanerPage() {
             </div>
           ) : null}
 
-          {result && (result.recovered.length > 0 || !result.ok) ? (
+          {result && result.removed.length > 0 ? (
             <div className="rounded-md border border-accent-warn/40 bg-accent-warn/5 p-4">
               <div className="text-[10px] uppercase tracking-[0.2em] text-accent-warn mb-2">
-                {result.recovered.length} token{result.recovered.length === 1 ? '' : 's'} recovered
+                {result.removed.length} token{result.removed.length === 1 ? '' : 's'} removed
               </div>
+              <p className="text-[11px] text-accent-warn/80 mb-2">
+                These tokens were dropped from the JSON output. They are
+                preserved verbatim below — copy them back into your input
+                if they were real data.
+              </p>
               <div className="space-y-2">
-                {result.recovered.map((chunk, i) => (
+                {result.removed.map((chunk, i) => (
                   <pre
                     key={i}
                     className="text-[11px] font-mono text-accent-warn bg-zinc-950/60 rounded border border-accent-warn/30 px-2 py-1 overflow-x-auto"
@@ -201,7 +209,7 @@ export default function JsonCleanerPage() {
 
           {!result && trimmedInput.length > 0 ? (
             <div className="rounded-md border border-dashed border-zinc-800 bg-zinc-900/20 p-4 text-[12px] text-zinc-500">
-              Press Clean to repair and validate.
+              Press Clean to compile + validate.
             </div>
           ) : null}
 
