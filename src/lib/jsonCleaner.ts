@@ -64,30 +64,91 @@ export function cleanJson(input: string): CleanResult {
 
   if (typeof input !== 'string') return result;
 
-  // Pre-pass: if the input is stringified JSON (starts with `"` after
-  // stripping whitespace), decode the JSON-escape sequences and recurse.
-  // The recursion is transparent: the caller sees the same `CleanResult`
-  // shape regardless of how many layers of stringification were unwrapped.
+  // Step 1: detect a top-level scalar value. A JSON document can be a
+  // literal number, string, true, false, or null (not just an object or
+  // array). This catches them quickly without the full tokenize pipeline.
+  const scalar = tryTopLevelScalar(input, result);
+  if (scalar !== null) {
+    return scalar;
+  }
+
+  // Step 2: pre-pass — if the input is stringified JSON (starts with `"`
+  // or `\{` etc.), decode the JSON-escape sequences and recurse.
   const unescapeOutcome = tryUnescapeStringified(input, result);
   if (unescapeOutcome !== null) {
     return unescapeOutcome;
   }
 
-  // Step 1: tokenize.
+  // Step 3: tokenize.
   const tokens = tokenize(input, result);
 
-  // Step 2: reconstruct.
-  const tree = reconstruct(tokens, result);
+  // Step 4: reconstruct.
+  const { tree, ok } = reconstruct(tokens, result);
 
   result.parsed = tree;
-  if (tree === null || tree === undefined) {
-    result.cleaned = 'null';
-    result.ok = false;
-  } else {
+  if (ok) {
+    // Successfully parsed at least one value. The tree may be null (a literal
+    // `null` value), or it may be a non-null value. Either way, ok=true.
     result.cleaned = JSON.stringify(tree);
     result.ok = true;
+  } else {
+    // No value was parsed. The only acceptable JSON in this state is the
+    // empty case (which we map to `null` for compatibility).
+    result.cleaned = 'null';
+    result.ok = false;
   }
   return result;
+}
+
+/**
+ * Detect a top-level scalar value. Returns a `CleanResult` if the input
+ * is a recognized scalar (null, true, false, number, string); null otherwise.
+ *
+ * Special cases:
+ *   - `null` (with optional whitespace) -> parsed: null, ok: true
+ *   - `true` / `false` -> parsed: true/false, ok: true
+ *   - A leading number (with optional whitespace) -> parsed: number, ok: true
+ *   - A leading double-quoted string -> parsed: the string value, ok: true
+ *   - Empty string -> parsed: null, ok: false
+ *   - Anything else -> null (caller falls through to the regular pipeline)
+ */
+function tryTopLevelScalar(input: string, result: CleanResult): CleanResult | null {
+  // Skip leading whitespace.
+  let i = 0;
+  while (i < input.length && /\s/.test(input[i]!)) i += 1;
+  if (i >= input.length) return null;
+
+  if (input.startsWith('null', i)) {
+    return { ...result, parsed: null, ok: true, cleaned: 'null' };
+  }
+  if (input.startsWith('true', i)) {
+    return { ...result, parsed: true, ok: true, cleaned: 'true' };
+  }
+  if (input.startsWith('false', i)) {
+    return { ...result, parsed: false, ok: true, cleaned: 'false' };
+  }
+  if (/[-0-9]/.test(input[i]!)) {
+    const m = input.slice(i).match(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/);
+    if (m) {
+      const n = Number(m[0]);
+      if (Number.isFinite(n)) {
+        return { ...result, parsed: n, ok: true, cleaned: JSON.stringify(n) };
+      }
+    }
+  }
+  if (input[i] === '"') {
+    const tok = scanString(input, i, '"');
+    if (tok.kind === 'closed') {
+      // If the inner value contains structural JSON (object/array syntax),
+      // this is a stringified JSON, not a string literal. Fall through to
+      // the unescape pre-pass so the inner JSON is parsed as JSON.
+      if (/[{}\[\]:,]/.test(tok.value)) {
+        return null;
+      }
+      return { ...result, parsed: tok.value, ok: true, cleaned: JSON.stringify(tok.value) };
+    }
+  }
+  return null;
 }
 
 // --- Unescape pre-pass ------------------------------------------------------
@@ -448,15 +509,24 @@ function tokenize(input: string, result: CleanResult): RawToken[] {
     while (j < input.length) {
       const c = input[j]!;
       if (c === '\\') {
-        // Look ahead: if the next char is a JSON-escape continuation,
-        // consume it too. Otherwise, include just the `\` alone.
+        // Look ahead: if the next char is a JSON-escape continuation
+        // (or an attempted escape from a non-JSON dialect like `\x`),
+        // consume it too. This keeps the dropped chunk intact so the
+        // user can copy the original fragment back.
         const next = input[j + 1];
         if (next === '\\' || next === '"' || next === '/' || next === 'b' || next === 'f' ||
-            next === 'n' || next === 'r' || next === 't' || next === 'u') {
-          j += 2;
+            next === 'n' || next === 'r' || next === 't' || next === 'u' || next === 'x') {
+          // Handle `\uXXXX` (4 hex chars) and `\xXX` (2 hex chars) as units.
+          if (next === 'u' && j + 5 < input.length) {
+            j += 6;
+          } else if (next === 'x' && j + 3 < input.length) {
+            j += 4;
+          } else {
+            j += 2;
+          }
           continue;
         }
-        // `\` followed by something that's not a JSON-escape continuation.
+        // `\` followed by something that's not a recognized escape.
         // Include just the `\` alone in the chunk.
         j += 1;
         continue;
@@ -553,68 +623,77 @@ function scanNumber(input: string, start: number): { value: number; end: number 
  * emitted into the output; they're already in `result.removed` from the
  * tokenizer pass. Structural imbalances are absorbed gracefully: an
  * ARRAY_START without a matching ARRAY_END is treated as a single value.
+ *
+ * Returns `{ tree, ok }`. `ok` is true if at least one value was read from
+ * the stream. This distinguishes a successfully parsed `null` from a failed
+ * parse (e.g., junk input with no recognizable JSON).
  */
-function reconstruct(tokens: RawToken[], result: CleanResult): unknown {
-  let pos = 0;
+function reconstruct(tokens: RawToken[], result: CleanResult): { tree: unknown; ok: boolean } {
+  const state: { tree: unknown; ok: boolean } = { tree: null, ok: false };
 
   // Skip leading UNKNOWN tokens to find the first real value.
+  let pos = 0;
   while (tokens[pos]?.kind === 'UNKNOWN') {
     pos += 1;
   }
 
-  if (pos >= tokens.length) return null;
+  if (pos >= tokens.length) return state;
 
   const token = tokens[pos]!;
-  if (token.kind === 'EOF') return null;
+  if (token.kind === 'EOF') return state;
 
   // OBJECT_END / ARRAY_END / COMMA / COLON at the top level is structural
   // noise (no surrounding container). The token is consumed silently.
   if (token.kind === 'OBJECT_END' || token.kind === 'ARRAY_END' ||
       token.kind === 'COMMA' || token.kind === 'COLON') {
     pos += 1;
-    return reconstructFrom(tokens, pos, result);
+    return reconstructFrom(tokens, pos, result, state);
   }
 
   // STRING / NUMBER / TRUE / FALSE / NULL -> a scalar value at the top level.
   if (token.kind === 'STRING' || token.kind === 'NUMBER' || token.kind === 'TRUE' ||
       token.kind === 'FALSE' || token.kind === 'NULL') {
     pos += 1;
+    let value: unknown;
     switch (token.kind) {
-      case 'STRING': return token.value;
-      case 'NUMBER': return token.value;
-      case 'TRUE': return true;
-      case 'FALSE': return false;
-      case 'NULL': return null;
+      case 'STRING': value = token.value; break;
+      case 'NUMBER': value = token.value; break;
+      case 'TRUE': value = true; break;
+      case 'FALSE': value = false; break;
+      case 'NULL': value = null; break;
     }
+    return { tree: value, ok: true };
   }
 
   if (token.kind === 'OBJECT_START') {
     pos += 1;
-    return reconstructObject(tokens, pos, result);
+    return { tree: reconstructObject(tokens, pos, result), ok: true };
   }
   if (token.kind === 'ARRAY_START') {
     pos += 1;
-    return reconstructArray(tokens, pos, result);
+    return { tree: reconstructArray(tokens, pos, result), ok: true };
   }
-  return null;
+  return state;
 }
 
-function reconstructFrom(tokens: RawToken[], pos: number, result: CleanResult): unknown {
+function reconstructFrom(tokens: RawToken[], pos: number, result: CleanResult, state: { tree: unknown; ok: boolean }): { tree: unknown; ok: boolean } {
   while (tokens[pos]?.kind === 'UNKNOWN') pos += 1;
-  if (pos >= tokens.length) return null;
+  if (pos >= tokens.length) return state;
   const token = tokens[pos]!;
-  if (token.kind === 'EOF') return null;
+  if (token.kind === 'EOF') return state;
   if (token.kind === 'STRING' || token.kind === 'NUMBER' || token.kind === 'TRUE' ||
       token.kind === 'FALSE' || token.kind === 'NULL') {
+    let value: unknown;
     switch (token.kind) {
-      case 'STRING': return token.value;
-      case 'NUMBER': return token.value;
-      case 'TRUE': return true;
-      case 'FALSE': return false;
-      case 'NULL': return null;
+      case 'STRING': value = token.value; break;
+      case 'NUMBER': value = token.value; break;
+      case 'TRUE': value = true; break;
+      case 'FALSE': value = false; break;
+      case 'NULL': value = null; break;
     }
+    return { tree: value, ok: true };
   }
-  return null;
+  return state;
 }
 
 function reconstructObject(tokens: RawToken[], pos: number, result: CleanResult): Record<string, unknown> {
